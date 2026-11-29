@@ -30,6 +30,7 @@ type PendingLogin struct {
 	CodeVerifier string
 	RedirectURI  string
 	CLIState     string
+	BrowserAdmin bool
 	ExpiresAt    time.Time
 }
 
@@ -113,6 +114,14 @@ func (g *GoogleAuth) StartLogin(redirectURI, cliState string) (googleAuthURL str
 	if err := ValidateRedirectURI(redirectURI, g.publicURL); err != nil {
 		return "", "", err
 	}
+	return g.startLogin(redirectURI, cliState, false)
+}
+
+func (g *GoogleAuth) StartAdminLogin() (googleAuthURL string, internalState string, err error) {
+	return g.startLogin("", "", true)
+}
+
+func (g *GoogleAuth) startLogin(redirectURI, cliState string, browserAdmin bool) (googleAuthURL string, internalState string, err error) {
 
 	var stateBytes [32]byte
 	if _, err := rand.Read(stateBytes[:]); err != nil {
@@ -134,6 +143,7 @@ func (g *GoogleAuth) StartLogin(redirectURI, cliState string) (googleAuthURL str
 		CodeVerifier: codeVerifier,
 		RedirectURI:  redirectURI,
 		CLIState:     cliState,
+		BrowserAdmin: browserAdmin,
 		ExpiresAt:    time.Now().Add(10 * time.Minute),
 	}
 	g.pending.Store(internalState, pending)
@@ -148,14 +158,17 @@ func (g *GoogleAuth) StartLogin(redirectURI, cliState string) (googleAuthURL str
 	return authURL, internalState, nil
 }
 
-func (g *GoogleAuth) HandleCallback(ctx context.Context, internalState, code string) (*PendingLogin, *oidc.IDToken, GoogleClaims, error) {
+func (g *GoogleAuth) HandleCallback(ctx context.Context, internalState, code, browserState string) (*PendingLogin, *oidc.IDToken, GoogleClaims, error) {
 	raw, ok := g.pending.LoadAndDelete(internalState)
 	if !ok {
 		return nil, nil, GoogleClaims{}, errors.New("invalid or expired login state")
 	}
 	pending := raw.(PendingLogin)
 	if time.Now().After(pending.ExpiresAt) {
-		return nil, nil, GoogleClaims{}, errors.New("login state expired")
+		return &pending, nil, GoogleClaims{}, errors.New("login state expired")
+	}
+	if pending.BrowserAdmin && (browserState == "" || browserState != internalState) {
+		return &pending, nil, GoogleClaims{}, errors.New("invalid browser login state")
 	}
 
 	oauth2Token, err := g.oauth2Config.Exchange(
@@ -164,26 +177,26 @@ func (g *GoogleAuth) HandleCallback(ctx context.Context, internalState, code str
 		oauth2.SetAuthURLParam("code_verifier", pending.CodeVerifier),
 	)
 	if err != nil {
-		return nil, nil, GoogleClaims{}, fmt.Errorf("oauth code exchange: %w", err)
+		return &pending, nil, GoogleClaims{}, fmt.Errorf("oauth code exchange: %w", err)
 	}
 
 	rawIDToken, ok := oauth2Token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
-		return nil, nil, GoogleClaims{}, errors.New("no id_token in token response")
+		return &pending, nil, GoogleClaims{}, errors.New("no id_token in token response")
 	}
 
 	idToken, err := g.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
-		return nil, nil, GoogleClaims{}, fmt.Errorf("verify id token: %w", err)
+		return &pending, nil, GoogleClaims{}, fmt.Errorf("verify id token: %w", err)
 	}
 
 	var claims GoogleClaims
 	if err := idToken.Claims(&claims); err != nil {
-		return nil, nil, GoogleClaims{}, fmt.Errorf("parse id token claims: %w", err)
+		return &pending, nil, GoogleClaims{}, fmt.Errorf("parse id token claims: %w", err)
 	}
 
 	if !claims.EmailVerified {
-		return nil, nil, GoogleClaims{}, errors.New("google account email not verified")
+		return &pending, nil, GoogleClaims{}, errors.New("google account email not verified")
 	}
 
 	return &pending, idToken, claims, nil

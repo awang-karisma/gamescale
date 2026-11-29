@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +18,9 @@ import (
 	"gamescale/control/tsapi"
 	"gamescale/internal/testutil/fakegoogle"
 	"gamescale/internal/testutil/faketsapi"
+	"gamescale/internal/testutil/fiberhttp"
+
+	"github.com/gofiber/fiber/v3"
 )
 
 type testRig struct {
@@ -26,8 +28,7 @@ type testRig struct {
 	tsClient   *tsapi.Client
 	fakeGoogle *fakegoogle.Server
 	fakeTSAPI  *faketsapi.Server
-	router     *Router
-	server     *httptest.Server
+	serverURL  string
 	masterKey  [32]byte
 	jwtSecret  []byte
 }
@@ -58,28 +59,27 @@ func setupTestRig(t *testing.T, bootstrapAdmins []string) *testRig {
 	tsClient := tsapi.New(fakeTS.URL())
 	tsClient.Configure("cid", "csec", "aid", "asec", "test.ts.net")
 
-	gAuth, err := auth.NewGoogleAuth(context.Background(), "client-id-test", "client-secret-test", fakeGoogle.URL(), "http://control.example.com")
-	if err != nil {
-		t.Fatalf("new google auth: %v", err)
-	}
-
 	routerCfg := Config{
 		MasterKey:            mk,
 		JWTSecret:            jwtSecret,
 		BootstrapAdminEmails: bootstrapAdmins,
 		TSAPIBaseURL:         fakeTS.URL(),
 	}
-	router := NewRouter(routerCfg, st, tsClient, gAuth)
-	ts := httptest.NewServer(router.Handler())
-	t.Cleanup(ts.Close)
+	serverURL := fiberhttp.Serve(t, func(baseURL string) *fiber.App {
+		gAuth, err := auth.NewGoogleAuth(context.Background(), "client-id-test", "client-secret-test", fakeGoogle.URL(), baseURL)
+		if err != nil {
+			t.Fatalf("new google auth: %v", err)
+		}
+		routerCfg.PublicURL = baseURL
+		return NewRouter(routerCfg, st, tsClient, gAuth).App()
+	})
 
 	return &testRig{
 		store:      st,
 		tsClient:   tsClient,
 		fakeGoogle: fakeGoogle,
 		fakeTSAPI:  fakeTS,
-		router:     router,
-		server:     ts,
+		serverURL:  serverURL,
 		masterKey:  mk,
 		jwtSecret:  jwtSecret,
 	}
@@ -96,7 +96,7 @@ func (r *testRig) doReq(t *testing.T, method, path, token string, body any) (int
 		bodyReader = bytes.NewReader(b)
 	}
 
-	req, err := http.NewRequest(method, r.server.URL+path, bodyReader)
+	req, err := http.NewRequest(method, r.serverURL+path, bodyReader)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestControlAPI(t *testing.T) {
 			return http.ErrUseLastResponse
 		},
 	}
-	startResp, err := client.Get(rig.server.URL + "/auth/google/start?redirect_uri=http://127.0.0.1:9999/callback&state=cli-state-1")
+	startResp, err := client.Get(rig.serverURL + "/auth/google/start?redirect_uri=http://127.0.0.1:9999/callback&state=cli-state-1")
 	if err != nil || startResp.StatusCode != http.StatusFound {
 		t.Fatalf("start login failed: code=%d err=%v", startResp.StatusCode, err)
 	}
@@ -159,7 +159,7 @@ func TestControlAPI(t *testing.T) {
 	}
 
 	// b. Callback
-	cbResp, err := client.Get(fmt.Sprintf("%s/auth/google/callback?state=%s&code=code-admin", rig.server.URL, internalState))
+	cbResp, err := client.Get(fmt.Sprintf("%s/auth/google/callback?state=%s&code=code-admin", rig.serverURL, internalState))
 	if err != nil || cbResp.StatusCode != http.StatusFound {
 		t.Fatalf("callback failed: code=%d err=%v", cbResp.StatusCode, err)
 	}

@@ -10,3 +10,5 @@ e2e/
 gamescale-server
 gamescale-client
 gamescale-control
+control/adminui/dist/
+control/adminui/node_modules/

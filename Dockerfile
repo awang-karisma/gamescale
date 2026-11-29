@@ -1,5 +1,12 @@
 # syntax=docker/dockerfile:1
 
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-debian AS build-admin-ui
+WORKDIR /ui
+COPY control/adminui/package.json control/adminui/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY control/adminui/ ./
+RUN bun run build
+
 FROM golang:alpine AS builder
 RUN apk --no-cache add git ca-certificates tzdata
 WORKDIR /src
@@ -11,6 +18,7 @@ COPY . .
 ARG VERSION=0.1.0
 
 FROM builder AS build-control
+COPY --from=build-admin-ui /ui/dist /src/control/adminui/dist
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION}" \
     -o /bin/gamescale-control ./control/cmd/gamescale-control

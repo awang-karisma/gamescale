@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gamescale/control/store"
+
+	"github.com/gofiber/fiber/v3"
 )
 
 type userContextKey struct{}
@@ -31,84 +33,70 @@ func ServerFromContext(ctx context.Context) *store.GameServer {
 	return s
 }
 
-func extractBearerToken(r *http.Request) string {
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
-		return ""
-	}
-	parts := strings.SplitN(authHeader, " ", 2)
+func extractBearerToken(header string) string {
+	parts := strings.SplitN(header, " ", 2)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 		return ""
 	}
 	return strings.TrimSpace(parts[1])
 }
 
-func RequireUser(secret []byte, st *store.Store) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tokenStr := extractBearerToken(r)
-			if tokenStr == "" {
-				http.Error(w, `{"error":"unauthorized","message":"missing bearer token"}`, http.StatusUnauthorized)
-				return
-			}
+func authError(c fiber.Ctx, status int, message string) error {
+	c.Set("Content-Type", "text/plain; charset=utf-8")
+	c.Set("X-Content-Type-Options", "nosniff")
+	return c.Status(status).SendString(message + "\n")
+}
 
+func RequireUser(secret []byte, st *store.Store) func(fiber.Handler) fiber.Handler {
+	return func(next fiber.Handler) fiber.Handler {
+		return func(c fiber.Ctx) error {
+			tokenStr := extractBearerToken(c.Get("Authorization"))
+			if tokenStr == "" {
+				return authError(c, http.StatusUnauthorized, `{"error":"unauthorized","message":"missing bearer token"}`)
+			}
 			claims, err := VerifyToken(secret, tokenStr)
 			if err != nil {
-				http.Error(w, `{"error":"unauthorized","message":"invalid token"}`, http.StatusUnauthorized)
-				return
+				return authError(c, http.StatusUnauthorized, `{"error":"unauthorized","message":"invalid token"}`)
 			}
-
 			u, err := st.GetUserByID(claims.Subject)
 			if err != nil || u == nil {
-				http.Error(w, `{"error":"unauthorized","message":"user not found"}`, http.StatusUnauthorized)
-				return
+				return authError(c, http.StatusUnauthorized, `{"error":"unauthorized","message":"user not found"}`)
 			}
-
 			if u.Status == "blocked" {
-				http.Error(w, `{"error":"forbidden","message":"user is blocked"}`, http.StatusForbidden)
-				return
+				return authError(c, http.StatusForbidden, `{"error":"forbidden","message":"user is blocked"}`)
 			}
-
-			ctx := ContextWithUser(r.Context(), u)
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
+			c.SetContext(ContextWithUser(c.Context(), u))
+			return next(c)
+		}
 	}
 }
 
-func RequireAdmin(secret []byte, st *store.Store) func(http.Handler) http.Handler {
-	userMiddleware := RequireUser(secret, st)
-	return func(next http.Handler) http.Handler {
-		return userMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			u := UserFromContext(r.Context())
+func RequireAdmin(secret []byte, st *store.Store) func(fiber.Handler) fiber.Handler {
+	return func(next fiber.Handler) fiber.Handler {
+		return RequireUser(secret, st)(func(c fiber.Ctx) error {
+			u := UserFromContext(c.Context())
 			if u == nil || u.Role != "admin" {
-				http.Error(w, `{"error":"forbidden","message":"admin role required"}`, http.StatusForbidden)
-				return
+				return authError(c, http.StatusForbidden, `{"error":"forbidden","message":"admin role required"}`)
 			}
-			next.ServeHTTP(w, r)
-		}))
+			return next(c)
+		})
 	}
 }
 
-func RequireServerToken(st *store.Store) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tokenStr := extractBearerToken(r)
+func RequireServerToken(st *store.Store) func(fiber.Handler) fiber.Handler {
+	return func(next fiber.Handler) fiber.Handler {
+		return func(c fiber.Ctx) error {
+			tokenStr := extractBearerToken(c.Get("Authorization"))
 			if tokenStr == "" {
-				http.Error(w, `{"error":"unauthorized","message":"missing bearer token"}`, http.StatusUnauthorized)
-				return
+				return authError(c, http.StatusUnauthorized, `{"error":"unauthorized","message":"missing bearer token"}`)
 			}
-
 			h := sha256.Sum256([]byte(tokenStr))
-			tokenHash := hex.EncodeToString(h[:])
-
-			srv, err := st.GetGameServerByTokenHash(tokenHash)
+			srv, err := st.GetGameServerByTokenHash(hex.EncodeToString(h[:]))
 			if err != nil || srv == nil {
-				http.Error(w, `{"error":"unauthorized","message":"invalid server token"}`, http.StatusUnauthorized)
-				return
+				return authError(c, http.StatusUnauthorized, `{"error":"unauthorized","message":"invalid server token"}`)
 			}
-
-			ctx := ContextWithServer(r.Context(), srv)
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
+			c.SetContext(ContextWithServer(c.Context(), srv))
+			return next(c)
+		}
 	}
 }

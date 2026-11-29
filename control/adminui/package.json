@@ -1,0 +1,26 @@
+{
+  "name": "gamescale-adminui",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "build": "bun --bun vite build",
+    "check": "bun --bun tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "5.3.0",
+    "@fontsource-variable/public-sans": "5.3.0",
+    "@kobalte/core": "0.13.11",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "solid-js": "1.9.14",
+    "tailwind-merge": "3.7.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.0",
+    "vite-plugin-solid": "2.11.17"
+  }
+}

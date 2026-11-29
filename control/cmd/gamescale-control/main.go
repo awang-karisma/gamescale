@@ -6,17 +6,19 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"gamescale/control"
+	"gamescale/control/adminui"
 	"gamescale/control/api"
 	"gamescale/control/auth"
 	"gamescale/control/store"
 	"gamescale/control/tsapi"
+
+	"github.com/gofiber/fiber/v3"
 )
 
 func main() {
@@ -40,6 +42,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
+	exitCode := 0
+	defer func() {
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+	}()
 	defer st.Close()
 
 	tsClient := tsapi.New(cfg.TSAPIBaseURL)
@@ -61,6 +69,7 @@ func main() {
 		JWTSecret:            cfg.JWTSecret,
 		BootstrapAdminEmails: cfg.BootstrapAdminEmails,
 		TSAPIBaseURL:         cfg.TSAPIBaseURL,
+		PublicURL:            cfg.PublicURL,
 	}
 	router := api.NewRouter(routerCfg, st, tsClient, gAuth)
 
@@ -68,25 +77,26 @@ func main() {
 	reaper.Start(ctx, 60*time.Second)
 	defer reaper.Stop()
 
-	server := &http.Server{
-		Addr:    cfg.ListenAddr,
-		Handler: router.Handler(),
-	}
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-
-	go func() {
-		log.Printf("gamescale-control listening on %s", cfg.ListenAddr)
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("http server error: %v", err)
+	app := router.App()
+	adminui.Mount(app)
+	app.Hooks().OnPostShutdown(func(err error) error {
+		if err != nil {
+			log.Printf("http server shutdown error: %v", err)
 		}
-	}()
+		return nil
+	})
 
-	<-sigCh
-	log.Printf("shutting down gamescale-control...")
-
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	_ = server.Shutdown(shutdownCtx)
+	log.Printf("gamescale-control listening on %s", cfg.ListenAddr)
+	if err := app.Listen(cfg.ListenAddr, fiber.ListenConfig{
+		ListenerNetwork:       "tcp",
+		GracefulContext:       signalCtx,
+		ShutdownTimeout:       5 * time.Second,
+		DisableStartupMessage: true,
+	}); err != nil {
+		log.Printf("http server error: %v", err)
+		exitCode = 1
+	}
 }

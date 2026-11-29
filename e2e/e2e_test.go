@@ -29,11 +29,14 @@ import (
 	"gamescale/control/tsapi"
 	"gamescale/internal/testutil/fakegoogle"
 	"gamescale/internal/testutil/faketsapi"
+	"gamescale/internal/testutil/fiberhttp"
 	"gamescale/client"
 	"gamescale/internal/cli"
 	"gamescale/internal/fwd"
 	"gamescale/internal/tsnode"
 	"gamescale/server"
+
+	"github.com/gofiber/fiber/v3"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tstest/integration"
 	"tailscale.com/tstest/integration/testcontrol"
@@ -628,19 +631,19 @@ func TestManagedEnrollment(t *testing.T) {
 	tsClient := tsapi.New(fakeTS.URL())
 	tsClient.Configure("cid", "csec", "aid", "asec", "test.ts.net")
 
-	gAuth, err := auth.NewGoogleAuth(context.Background(), "client-id-test", "client-secret-test", fakeGoogle.URL(), "http://127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ctrlRouter := api.NewRouter(api.Config{
-		MasterKey:            mk,
-		JWTSecret:            jwtSecret,
-		BootstrapAdminEmails: []string{"admin@test.com"},
-		TSAPIBaseURL:         fakeTS.URL(),
-	}, st, tsClient, gAuth)
-	ctrlServer := httptest.NewServer(ctrlRouter.Handler())
-	t.Cleanup(ctrlServer.Close)
+	ctrlServerURL := fiberhttp.Serve(t, func(baseURL string) *fiber.App {
+		gAuth, err := auth.NewGoogleAuth(context.Background(), "client-id-test", "client-secret-test", fakeGoogle.URL(), baseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return api.NewRouter(api.Config{
+			PublicURL:            baseURL,
+			MasterKey:            mk,
+			JWTSecret:            jwtSecret,
+			BootstrapAdminEmails: []string{"admin@test.com"},
+			TSAPIBaseURL:         fakeTS.URL(),
+		}, st, tsClient, gAuth).App()
+	})
 
 	admin, _ := st.UpsertUser("admin-sub", "admin@test.com", "Admin", []string{"admin@test.com"})
 	adminToken, _ := auth.SignToken(jwtSecret, admin.ID, "admin", 24*time.Hour)
@@ -714,7 +717,7 @@ func TestManagedEnrollment(t *testing.T) {
 		"nodeKey":  serverNodeKey.String(),
 		"stableId": string(serverStableID),
 	})
-	regReq, _ := http.NewRequest("POST", ctrlServer.URL+"/api/v1/internal/servers/"+srvID+"/register", bytes.NewReader(regBody))
+	regReq, _ := http.NewRequest("POST", ctrlServerURL+"/api/v1/internal/servers/"+srvID+"/register", bytes.NewReader(regBody))
 	regReq.Header.Set("Authorization", "Bearer "+srvToken)
 	regReq.Header.Set("Content-Type", "application/json")
 	regResp, err := http.DefaultClient.Do(regReq)
@@ -727,7 +730,7 @@ func TestManagedEnrollment(t *testing.T) {
 	// Set up client
 	cliStateDir := t.TempDir()
 	_ = enrollment.SaveState(cliStateDir, &enrollment.ClientState{
-		ControlURL: ctrlServer.URL,
+		ControlURL: ctrlServerURL,
 		Token:      playerToken,
 	})
 
@@ -738,7 +741,7 @@ func TestManagedEnrollment(t *testing.T) {
 	_ = fwds.Set(fmt.Sprintf("tcp:127.0.0.1:%d=17778", localTCPPort))
 
 	common := cli.CommonFlags{
-		ControlAPI: ctrlServer.URL,
+		ControlAPI: ctrlServerURL,
 		ControlURL: controlURL,
 		Name:       "player1",
 		StateDir:   cliStateDir,
@@ -789,7 +792,7 @@ func TestManagedEnrollment(t *testing.T) {
 	}
 
 	// Admin approves enrollment
-	appReq, _ := http.NewRequest("POST", ctrlServer.URL+"/api/v1/admin/enrollments/"+pendingEnrollmentID+"/approve", nil)
+	appReq, _ := http.NewRequest("POST", ctrlServerURL+"/api/v1/admin/enrollments/"+pendingEnrollmentID+"/approve", nil)
 	appReq.Header.Set("Authorization", "Bearer "+adminToken)
 	appResp, err := http.DefaultClient.Do(appReq)
 	if err != nil || appResp.StatusCode != http.StatusOK {
@@ -893,19 +896,19 @@ func TestIdentityEnforcement(t *testing.T) {
 	tsClient := tsapi.New(fakeTS.URL())
 	tsClient.Configure("cid", "csec", "aid", "asec", "test.ts.net")
 
-	gAuth, err := auth.NewGoogleAuth(context.Background(), "client-id-test", "client-secret-test", fakeGoogle.URL(), "http://127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ctrlRouter := api.NewRouter(api.Config{
-		MasterKey:            mk,
-		JWTSecret:            jwtSecret,
-		BootstrapAdminEmails: []string{"admin@test.com"},
-		TSAPIBaseURL:         fakeTS.URL(),
-	}, st, tsClient, gAuth)
-	ctrlServer := httptest.NewServer(ctrlRouter.Handler())
-	t.Cleanup(ctrlServer.Close)
+	ctrlServerURL := fiberhttp.Serve(t, func(baseURL string) *fiber.App {
+		gAuth, err := auth.NewGoogleAuth(context.Background(), "client-id-test", "client-secret-test", fakeGoogle.URL(), baseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return api.NewRouter(api.Config{
+			PublicURL:            baseURL,
+			MasterKey:            mk,
+			JWTSecret:            jwtSecret,
+			BootstrapAdminEmails: []string{"admin@test.com"},
+			TSAPIBaseURL:         fakeTS.URL(),
+		}, st, tsClient, gAuth).App()
+	})
 
 	admin, _ := st.UpsertUser("admin-sub", "admin@test.com", "Admin", []string{"admin@test.com"})
 	adminToken, _ := auth.SignToken(jwtSecret, admin.ID, "admin", 24*time.Hour)
@@ -936,7 +939,7 @@ func TestIdentityEnforcement(t *testing.T) {
 	srvCfg := server.Config{
 		CommonFlags: cli.CommonFlags{
 			Hostname:   "gamescale-server-arena",
-			ControlAPI: ctrlServer.URL,
+			ControlAPI: ctrlServerURL,
 			AuthKey:    sharedKey,
 			ControlURL: controlURL,
 			Ephemeral:  true,
@@ -982,7 +985,7 @@ func TestIdentityEnforcement(t *testing.T) {
 		"nodeKey":  serverNodeKey.String(),
 		"stableId": string(serverStableID),
 	})
-	regReq, _ := http.NewRequest("POST", ctrlServer.URL+"/api/v1/internal/servers/"+srvID+"/register", bytes.NewReader(regBody))
+	regReq, _ := http.NewRequest("POST", ctrlServerURL+"/api/v1/internal/servers/"+srvID+"/register", bytes.NewReader(regBody))
 	regReq.Header.Set("Authorization", "Bearer "+srvToken)
 	regReq.Header.Set("Content-Type", "application/json")
 	regResp, err := http.DefaultClient.Do(regReq)
@@ -993,7 +996,7 @@ func TestIdentityEnforcement(t *testing.T) {
 
 	cliStateDir := t.TempDir()
 	_ = enrollment.SaveState(cliStateDir, &enrollment.ClientState{
-		ControlURL: ctrlServer.URL,
+		ControlURL: ctrlServerURL,
 		Token:      playerToken,
 	})
 
@@ -1004,7 +1007,7 @@ func TestIdentityEnforcement(t *testing.T) {
 	_ = fwds.Set(fmt.Sprintf("tcp:127.0.0.1:%d=17778", localTCPPort))
 
 	common := cli.CommonFlags{
-		ControlAPI: ctrlServer.URL,
+		ControlAPI: ctrlServerURL,
 		ControlURL: controlURL,
 		Name:       "player1",
 		StateDir:   cliStateDir,
@@ -1045,7 +1048,7 @@ func TestIdentityEnforcement(t *testing.T) {
 		return nil
 	})
 
-	appReq, _ := http.NewRequest("POST", ctrlServer.URL+"/api/v1/admin/enrollments/"+pendingEnrollmentID+"/approve", nil)
+	appReq, _ := http.NewRequest("POST", ctrlServerURL+"/api/v1/admin/enrollments/"+pendingEnrollmentID+"/approve", nil)
 	appReq.Header.Set("Authorization", "Bearer "+adminToken)
 	appResp, err := http.DefaultClient.Do(appReq)
 	if err != nil || appResp.StatusCode != http.StatusOK {
@@ -1101,7 +1104,7 @@ func TestIdentityEnforcement(t *testing.T) {
 	if err != nil || len(devicesList) == 0 {
 		t.Fatalf("list user devices: %v", err)
 	}
-	revReq, _ := http.NewRequest("POST", ctrlServer.URL+"/api/v1/admin/devices/"+devicesList[0].ID+"/revoke", nil)
+	revReq, _ := http.NewRequest("POST", ctrlServerURL+"/api/v1/admin/devices/"+devicesList[0].ID+"/revoke", nil)
 	revReq.Header.Set("Authorization", "Bearer "+adminToken)
 	revResp, err := http.DefaultClient.Do(revReq)
 	if err != nil || revResp.StatusCode != http.StatusOK {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,10 @@ import (
 	"gamescale/control/store"
 	"gamescale/control/tsapi"
 	"gamescale/internal/cli"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
+	"github.com/gofiber/fiber/v3/middleware/session"
 )
 
 type Config struct {
@@ -23,6 +28,7 @@ type Config struct {
 	JWTSecret            []byte
 	BootstrapAdminEmails []string
 	TSAPIBaseURL         string
+	PublicURL            string
 }
 
 type Router struct {
@@ -30,7 +36,9 @@ type Router struct {
 	store        *store.Store
 	tsClient     *tsapi.Client
 	googleAuth   *auth.GoogleAuth
-	mux          *http.ServeMux
+	app          *fiber.App
+	adminSessions *session.Store
+	adminOrigin string
 	oneTimeCodes sync.Map // code string -> oneTimeEntry
 }
 
@@ -46,95 +54,101 @@ func NewRouter(cfg Config, st *store.Store, tsClient *tsapi.Client, gAuth *auth.
 		store:      st,
 		tsClient:   tsClient,
 		googleAuth: gAuth,
-		mux:        http.NewServeMux(),
+		app:        fiber.New(fiber.Config{CaseSensitive: true, StrictRouting: true}),
 	}
-	r.registerRoutes()
+	r.app.Use(recover.New())
+	r.initAdminSessions()
+	r.registerOpenAPI()
 	return r
 }
 
-func (r *Router) Handler() http.Handler {
-	return r.mux
+func (r *Router) App() *fiber.App {
+	return r.app
 }
 
-func jsonResponse(w http.ResponseWriter, code int, data any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(data)
+func jsonResponse(c fiber.Ctx, code int, data any) {
+	c.Set("Content-Type", "application/json")
+	c.Status(code)
+	_ = json.NewEncoder(c.Response().BodyWriter()).Encode(data)
 }
 
-func jsonError(w http.ResponseWriter, code int, errCode, msg string) {
-	jsonResponse(w, code, map[string]string{
-		"error":   errCode,
-		"message": msg,
-	})
-}
-
-func (r *Router) registerRoutes() {
-	requireUser := auth.RequireUser(r.cfg.JWTSecret, r.store)
-	requireAdmin := auth.RequireAdmin(r.cfg.JWTSecret, r.store)
-	requireServer := auth.RequireServerToken(r.store)
-
-	// Auth routes
-	r.mux.HandleFunc("GET /auth/google/start", r.handleGoogleStart)
-	r.mux.HandleFunc("GET /auth/google/callback", r.handleGoogleCallback)
-	r.mux.HandleFunc("POST /auth/token", r.handleExchangeToken)
-
-	// User routes
-	r.mux.Handle("GET /api/v1/me", requireUser(http.HandlerFunc(r.handleMe)))
-	r.mux.Handle("POST /api/v1/enrollments", requireUser(http.HandlerFunc(r.handleCreateEnrollment)))
-	r.mux.Handle("POST /api/v1/enrollments/{id}/claim", requireUser(http.HandlerFunc(r.handleClaimEnrollment)))
-	r.mux.Handle("GET /api/v1/enrollments/{id}", requireUser(http.HandlerFunc(r.handleGetEnrollment)))
-	r.mux.Handle("GET /api/v1/servers", requireUser(http.HandlerFunc(r.handleListServers)))
-
-	// Admin routes
-	r.mux.Handle("GET /api/v1/admin/tailscale-config", requireAdmin(http.HandlerFunc(r.handleGetTailscaleConfig)))
-	r.mux.Handle("PUT /api/v1/admin/tailscale-config", requireAdmin(http.HandlerFunc(r.handlePutTailscaleConfig)))
-	r.mux.Handle("GET /api/v1/admin/enrollments", requireAdmin(http.HandlerFunc(r.handleListEnrollments)))
-	r.mux.Handle("POST /api/v1/admin/enrollments/{id}/approve", requireAdmin(http.HandlerFunc(r.handleApproveEnrollment)))
-	r.mux.Handle("POST /api/v1/admin/enrollments/{id}/reject", requireAdmin(http.HandlerFunc(r.handleRejectEnrollment)))
-	r.mux.Handle("POST /api/v1/admin/devices/{id}/revoke", requireAdmin(http.HandlerFunc(r.handleRevokeDevice)))
-	r.mux.Handle("POST /api/v1/admin/users/{id}/block", requireAdmin(http.HandlerFunc(r.handleBlockUser)))
-	r.mux.Handle("POST /api/v1/admin/servers", requireAdmin(http.HandlerFunc(r.handleCreateServer)))
-
-	// Internal server routes
-	r.mux.Handle("POST /api/v1/internal/servers/{id}/register", requireServer(http.HandlerFunc(r.handleRegisterServer)))
-	r.mux.Handle("GET /api/v1/internal/devices/by-stable-id/{stableId}", requireServer(http.HandlerFunc(r.handleLookupDevice)))
+func jsonError(c fiber.Ctx, code int, errCode, msg string) {
+	jsonResponse(c, code, errorResponse{Error: errCode, Message: msg})
 }
 
 // GET /auth/google/start?redirect_uri=...&state=...
-func (r *Router) handleGoogleStart(w http.ResponseWriter, req *http.Request) {
-	redirectURI := req.URL.Query().Get("redirect_uri")
-	cliState := req.URL.Query().Get("state")
+func (r *Router) handleGoogleStart(c fiber.Ctx) error {
+	redirectURI := strings.Clone(c.Query("redirect_uri"))
+	cliState := strings.Clone(c.Query("state"))
 
 	authURL, _, err := r.googleAuth.StartLogin(redirectURI, cliState)
 	if err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_request", err.Error())
+		return nil
 	}
-	http.Redirect(w, req, authURL, http.StatusFound)
+	return c.Redirect().Status(http.StatusFound).To(authURL)
 }
 
 // GET /auth/google/callback?code=...&state=...
-func (r *Router) handleGoogleCallback(w http.ResponseWriter, req *http.Request) {
-	state := req.URL.Query().Get("state")
-	code := req.URL.Query().Get("code")
-
-	pending, _, claims, err := r.googleAuth.HandleCallback(req.Context(), state, code)
+func (r *Router) handleGoogleCallback(c fiber.Ctx) error {
+	noStore(c)
+	state := c.Query("state")
+	code := c.Query("code")
+	var browserSession *session.Session
+	var browserState string
+	if r.adminSessions != nil && c.Cookies(adminCookie) != "" {
+		var err error
+		browserSession, err = r.adminSessions.Get(c)
+		if err == nil {
+			defer browserSession.Release()
+			browserState, _ = browserSession.Get("oauth_state").(string)
+		}
+	}
+	pending, _, claims, err := r.googleAuth.HandleCallback(c.Context(), state, code, browserState)
+	bound := pending != nil && pending.BrowserAdmin && browserState != "" && browserState == state
 	if err != nil {
-		jsonError(w, http.StatusBadRequest, "oauth_error", err.Error())
-		return
+		if bound {
+			if destroyErr := browserSession.Destroy(); destroyErr != nil { log.Printf("admin session error: %v", destroyErr) }
+			return c.Redirect().Status(http.StatusFound).To("/admin/?login=error")
+		}
+		jsonError(c, http.StatusBadRequest, "oauth_error", err.Error())
+		return nil
 	}
 
 	u, err := r.store.UpsertUser(claims.Sub, claims.Email, claims.Name, r.cfg.BootstrapAdminEmails)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		if bound {
+			if destroyErr := browserSession.Destroy(); destroyErr != nil { log.Printf("admin session error: %v", destroyErr) }
+			return c.Redirect().Status(http.StatusFound).To("/admin/?login=error")
+		}
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
+	}
+	if bound {
+		if u.Role != "admin" || u.Status == "blocked" {
+			if err := browserSession.Destroy(); err != nil { log.Printf("admin session error: %v", err); return c.Redirect().Status(http.StatusFound).To("/admin/?login=error") }
+			return c.Redirect().Status(http.StatusFound).To("/admin/?login=denied")
+		}
+		if err := browserSession.Regenerate(); err != nil {
+			log.Printf("admin session error: %v", err)
+			if err := browserSession.Destroy(); err != nil { log.Printf("admin session error: %v", err) }
+			return c.Redirect().Status(http.StatusFound).To("/admin/?login=error")
+		}
+		browserSession.Delete("oauth_state")
+		browserSession.Set("user_id", u.ID)
+		browserSession.SetIdleTimeout(8*time.Hour)
+		if err := browserSession.Save(); err != nil {
+			log.Printf("admin session error: %v", err)
+			if err := browserSession.Destroy(); err != nil { log.Printf("admin session error: %v", err) }
+			return c.Redirect().Status(http.StatusFound).To("/admin/?login=error")
+		}
+		return c.Redirect().Status(http.StatusFound).To("/admin/")
 	}
 
 	token, err := auth.SignToken(r.cfg.JWTSecret, u.ID, u.Role, 24*time.Hour)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "token_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "token_error", err.Error())
+		return nil
 	}
 
 	var codeBytes [32]byte
@@ -152,63 +166,61 @@ func (r *Router) handleGoogleCallback(w http.ResponseWriter, req *http.Request) 
 		sep = "&"
 	}
 	targetURL := fmt.Sprintf("%s%scode=%s&state=%s", pending.RedirectURI, sep, oneTimeCode, pending.CLIState)
-	http.Redirect(w, req, targetURL, http.StatusFound)
+	return c.Redirect().Status(http.StatusFound).To(targetURL)
 }
 
 // POST /auth/token
-func (r *Router) handleExchangeToken(w http.ResponseWriter, req *http.Request) {
-	var body struct {
-		Code string `json:"code"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
+func (r *Router) handleExchangeToken(c fiber.Ctx) error {
+	var body tokenExchangeRequest
+	if err := json.NewDecoder(bytes.NewReader(c.Body())).Decode(&body); err != nil {
+		jsonError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return nil
 	}
 
 	raw, ok := r.oneTimeCodes.LoadAndDelete(body.Code)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "invalid_code", "one-time code invalid or already used")
-		return
+		jsonError(c, http.StatusUnauthorized, "invalid_code", "one-time code invalid or already used")
+		return nil
 	}
 
 	entry := raw.(oneTimeEntry)
 	if time.Now().After(entry.expiresAt) {
-		jsonError(w, http.StatusUnauthorized, "expired_code", "one-time code expired")
-		return
+		jsonError(c, http.StatusUnauthorized, "expired_code", "one-time code expired")
+		return nil
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"accessToken": entry.token,
-		"user":        entry.user,
+	jsonResponse(c, http.StatusOK, tokenExchangeResponse{
+		AccessToken: entry.token,
+		User:        entry.user,
 	})
+	return nil
 }
 
 // GET /api/v1/me
-func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
+func (r *Router) handleMe(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
 	devices, err := r.store.ListUserDevices(u.ID)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"user":    u,
-		"devices": devices,
+	jsonResponse(c, http.StatusOK, meResponse{
+		User:    u,
+		Devices: devices,
 	})
+	return nil
 }
 
 // POST /api/v1/enrollments
-func (r *Router) handleCreateEnrollment(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
+func (r *Router) handleCreateEnrollment(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
 	if u.Status == "blocked" {
-		jsonError(w, http.StatusForbidden, "forbidden", "user is blocked")
-		return
+		jsonError(c, http.StatusForbidden, "forbidden", "user is blocked")
+		return nil
 	}
 
-	var body struct {
-		Name string `json:"name"`
-	}
-	_ = json.NewDecoder(req.Body).Decode(&body)
+	var body createEnrollmentRequest
+	_ = json.NewDecoder(bytes.NewReader(c.Body())).Decode(&body)
 
 	name := strings.TrimSpace(body.Name)
 	if name == "" {
@@ -221,29 +233,29 @@ func (r *Router) handleCreateEnrollment(w http.ResponseWriter, req *http.Request
 
 	expectedHostname, err := cli.FormatNodeHostname("client", name)
 	if err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_name", err.Error())
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_name", err.Error())
+		return nil
 	}
 
 	inUse, err := r.store.HasActiveEnrollmentOrDeviceName(expectedHostname)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 	if inUse {
-		jsonError(w, http.StatusConflict, "conflict", "device name already in use")
-		return
+		jsonError(c, http.StatusConflict, "conflict", "device name already in use")
+		return nil
 	}
 
 	if !r.tsClient.Configured() {
-		jsonError(w, http.StatusServiceUnavailable, "tailscale_unconfigured", "tailscale oauth is not configured")
-		return
+		jsonError(c, http.StatusServiceUnavailable, "tailscale_unconfigured", "tailscale oauth is not configured")
+		return nil
 	}
 
-	keyID, authKey, err := r.tsClient.CreateClientKey(req.Context())
+	keyID, authKey, err := r.tsClient.CreateClientKey(c.Context())
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "tailscale_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "tailscale_error", err.Error())
+		return nil
 	}
 
 	enrollment := store.Enrollment{
@@ -257,50 +269,48 @@ func (r *Router) handleCreateEnrollment(w http.ResponseWriter, req *http.Request
 	}
 
 	if err := r.store.CreateEnrollment(enrollment); err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"enrollmentId": enrollment.ID,
-		"hostname":     expectedHostname,
-		"authKey":      authKey,
-		"expiresAt":    enrollment.ExpiresAt,
+	jsonResponse(c, http.StatusOK, createEnrollmentResponse{
+		EnrollmentID: enrollment.ID,
+		Hostname:     expectedHostname,
+		AuthKey:      authKey,
+		ExpiresAt:    enrollment.ExpiresAt,
 	})
+	return nil
 }
 
 // POST /api/v1/enrollments/{id}/claim
-func (r *Router) handleClaimEnrollment(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
-	enrollmentID := req.PathValue("id")
+func (r *Router) handleClaimEnrollment(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
+	enrollmentID := c.Params("id")
 
-	var body struct {
-		NodeKey  string `json:"nodeKey"`
-		StableID string `json:"stableId"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
+	var body nodeIdentityRequest
+	if err := json.NewDecoder(bytes.NewReader(c.Body())).Decode(&body); err != nil {
+		jsonError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return nil
 	}
 
 	e, err := r.store.GetEnrollment(enrollmentID)
 	if err != nil || e == nil {
-		jsonError(w, http.StatusNotFound, "not_found", "enrollment not found")
-		return
+		jsonError(c, http.StatusNotFound, "not_found", "enrollment not found")
+		return nil
 	}
 	if e.UserID != u.ID {
-		jsonError(w, http.StatusForbidden, "forbidden", "enrollment belongs to another user")
-		return
+		jsonError(c, http.StatusForbidden, "forbidden", "enrollment belongs to another user")
+		return nil
 	}
 	if e.Status != "key_issued" && e.Status != "claimed" {
-		jsonError(w, http.StatusBadRequest, "invalid_state", fmt.Sprintf("enrollment status is %s", e.Status))
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_state", fmt.Sprintf("enrollment status is %s", e.Status))
+		return nil
 	}
 
-	devices, err := r.tsClient.ListDevices(req.Context())
+	devices, err := r.tsClient.ListDevices(c.Context())
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "tailscale_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "tailscale_error", err.Error())
+		return nil
 	}
 
 	var matched *tsapi.Device
@@ -312,13 +322,13 @@ func (r *Router) handleClaimEnrollment(w http.ResponseWriter, req *http.Request)
 	}
 
 	if matched == nil {
-		jsonError(w, http.StatusBadRequest, "device_not_found", "no matching tailscale device found for node key")
-		return
+		jsonError(c, http.StatusBadRequest, "device_not_found", "no matching tailscale device found for node key")
+		return nil
 	}
 
 	if matched.Authorized {
-		jsonError(w, http.StatusBadRequest, "invalid_device", "device is already authorized")
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_device", "device is already authorized")
+		return nil
 	}
 
 	hasClientTag := false
@@ -329,72 +339,67 @@ func (r *Router) handleClaimEnrollment(w http.ResponseWriter, req *http.Request)
 		}
 	}
 	if !hasClientTag {
-		jsonError(w, http.StatusBadRequest, "invalid_device", "device lacks tag:gamescale-client")
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_device", "device lacks tag:gamescale-client")
+		return nil
 	}
 
 	if matched.Hostname != e.ExpectedHostname && matched.Name != e.ExpectedHostname {
-		jsonError(w, http.StatusBadRequest, "invalid_device", fmt.Sprintf("hostname mismatch: got %q, expected %q", matched.Hostname, e.ExpectedHostname))
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_device", fmt.Sprintf("hostname mismatch: got %q, expected %q", matched.Hostname, e.ExpectedHostname))
+		return nil
 	}
 
 	if err := r.store.ClaimEnrollment(enrollmentID, body.NodeKey, body.StableID, matched.ID); err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"status":   "pending_approval",
-		"deviceId": matched.ID,
+	jsonResponse(c, http.StatusOK, claimEnrollmentResponse{
+		Status:   "pending_approval",
+		DeviceID: matched.ID,
 	})
+	return nil
 }
 
 // GET /api/v1/enrollments/{id}
-func (r *Router) handleGetEnrollment(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
-	enrollmentID := req.PathValue("id")
+func (r *Router) handleGetEnrollment(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
+	enrollmentID := c.Params("id")
 
 	e, err := r.store.GetEnrollment(enrollmentID)
 	if err != nil || e == nil {
-		jsonError(w, http.StatusNotFound, "not_found", "enrollment not found")
-		return
+		jsonError(c, http.StatusNotFound, "not_found", "enrollment not found")
+		return nil
 	}
 	if e.UserID != u.ID && u.Role != "admin" {
-		jsonError(w, http.StatusForbidden, "forbidden", "enrollment belongs to another user")
-		return
+		jsonError(c, http.StatusForbidden, "forbidden", "enrollment belongs to another user")
+		return nil
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"status": e.Status,
+	jsonResponse(c, http.StatusOK, statusResponse{
+		Status: e.Status,
 	})
+	return nil
 }
 
 // GET /api/v1/servers
-func (r *Router) handleListServers(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
+func (r *Router) handleListServers(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
 	if u.Status == "blocked" {
-		jsonError(w, http.StatusForbidden, "forbidden", "user is blocked")
-		return
+		jsonError(c, http.StatusForbidden, "forbidden", "user is blocked")
+		return nil
 	}
 
 	servers, err := r.store.ListActiveServers()
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
-	type serverItem struct {
-		Name     string   `json:"name"`
-		Hostname string   `json:"hostname"`
-		Region   string   `json:"region"`
-		Forwards []string `json:"forwards"`
-	}
-
-	var list []serverItem
+	var list []serverListItem
 	for _, s := range servers {
 		var fwds []string
 		_ = json.Unmarshal([]byte(s.ForwardsJSON), &fwds)
-		list = append(list, serverItem{
+		list = append(list, serverListItem{
 			Name:     s.Name,
 			Hostname: s.Hostname,
 			Region:   s.Region,
@@ -402,23 +407,22 @@ func (r *Router) handleListServers(w http.ResponseWriter, req *http.Request) {
 		})
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"servers": list,
+	jsonResponse(c, http.StatusOK, serverListResponse{
+		Servers: list,
 	})
+	return nil
 }
 
 // GET /api/v1/admin/tailscale-config
-func (r *Router) handleGetTailscaleConfig(w http.ResponseWriter, req *http.Request) {
+func (r *Router) handleGetTailscaleConfig(c fiber.Ctx) error {
 	cfg, err := r.store.GetTailscaleConfig(r.cfg.MasterKey)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 	if cfg == nil {
-		jsonResponse(w, http.StatusOK, map[string]any{
-			"configured": false,
-		})
-		return
+		jsonResponse(c, http.StatusOK, tailscaleConfigResponse{Configured: false})
+		return nil
 	}
 
 	mask := func(s string) string {
@@ -428,43 +432,39 @@ func (r *Router) handleGetTailscaleConfig(w http.ResponseWriter, req *http.Reque
 		return s[:4] + "..."
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"configured":    true,
-		"tailnet":       cfg.Tailnet,
-		"clientOauthId": mask(cfg.ClientOAuthID),
-		"adminOauthId":  mask(cfg.AdminOAuthID),
-		"updatedAt":     cfg.UpdatedAt,
+	clientOAuthID := mask(cfg.ClientOAuthID)
+	adminOAuthID := mask(cfg.AdminOAuthID)
+	jsonResponse(c, http.StatusOK, tailscaleConfigResponse{
+		Configured:    true,
+		Tailnet:       &cfg.Tailnet,
+		ClientOAuthID: &clientOAuthID,
+		AdminOAuthID:  &adminOAuthID,
+		UpdatedAt:     &cfg.UpdatedAt,
 	})
+	return nil
 }
 
 // PUT /api/v1/admin/tailscale-config
-func (r *Router) handlePutTailscaleConfig(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
+func (r *Router) handlePutTailscaleConfig(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
 
-	var body struct {
-		Tailnet               string `json:"tailnet"`
-		ClientOAuthID         string `json:"clientOauthId"`
-		ClientOAuthSecret     string `json:"clientOauthSecret"`
-		AdminOAuthID          string `json:"adminOauthId"`
-		AdminOAuthSecret      string `json:"adminOauthSecret"`
-		ConfirmReplaceTailnet bool   `json:"confirmReplaceTailnet"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
+	var body putTailscaleConfigRequest
+	if err := json.NewDecoder(bytes.NewReader(c.Body())).Decode(&body); err != nil {
+		jsonError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return nil
 	}
 
 	testClient := tsapi.New(r.cfg.TSAPIBaseURL)
 	testClient.Configure(body.ClientOAuthID, body.ClientOAuthSecret, body.AdminOAuthID, body.AdminOAuthSecret, body.Tailnet)
-	if err := testClient.ValidateCredentials(req.Context()); err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_tailscale_credentials", err.Error())
-		return
+	if err := testClient.ValidateCredentials(c.Context()); err != nil {
+		jsonError(c, http.StatusBadRequest, "invalid_tailscale_credentials", err.Error())
+		return nil
 	}
 
 	existing, _ := r.store.GetTailscaleConfig(r.cfg.MasterKey)
 	if existing != nil && existing.Tailnet != body.Tailnet && !body.ConfirmReplaceTailnet {
-		jsonError(w, http.StatusConflict, "tailnet_change_confirmation_required", "changing tailnet requires confirmReplaceTailnet=true")
-		return
+		jsonError(c, http.StatusConflict, "tailnet_change_confirmation_required", "changing tailnet requires confirmReplaceTailnet=true")
+		return nil
 	}
 
 	tailscaleCfg := store.TailscaleConfig{
@@ -478,163 +478,163 @@ func (r *Router) handlePutTailscaleConfig(w http.ResponseWriter, req *http.Reque
 
 	changed, err := r.store.UpsertTailscaleConfig(tailscaleCfg, r.cfg.MasterKey)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
 	r.tsClient.Configure(body.ClientOAuthID, body.ClientOAuthSecret, body.AdminOAuthID, body.AdminOAuthSecret, body.Tailnet)
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"tailnetChanged": changed,
+	jsonResponse(c, http.StatusOK, putTailscaleConfigResponse{
+		OK:             true,
+		TailnetChanged: changed,
 	})
+	return nil
 }
 
 // GET /api/v1/admin/enrollments
-func (r *Router) handleListEnrollments(w http.ResponseWriter, req *http.Request) {
+func (r *Router) handleListEnrollments(c fiber.Ctx) error {
 	enrollments, err := r.store.ListPendingEnrollments()
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"enrollments": enrollments,
+	jsonResponse(c, http.StatusOK, enrollmentListResponse{
+		Enrollments: enrollments,
 	})
+	return nil
 }
 
 // POST /api/v1/admin/enrollments/{id}/approve
-func (r *Router) handleApproveEnrollment(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
-	enrollmentID := req.PathValue("id")
+func (r *Router) handleApproveEnrollment(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
+	enrollmentID := c.Params("id")
 
 	e, err := r.store.GetEnrollment(enrollmentID)
 	if err != nil || e == nil {
-		jsonError(w, http.StatusNotFound, "not_found", "enrollment not found")
-		return
+		jsonError(c, http.StatusNotFound, "not_found", "enrollment not found")
+		return nil
 	}
 
-	if err := r.tsClient.AuthorizeDevice(req.Context(), e.TailscaleDeviceID, true); err != nil {
-		jsonError(w, http.StatusInternalServerError, "tailscale_error", err.Error())
-		return
+	if err := r.tsClient.AuthorizeDevice(c.Context(), e.TailscaleDeviceID, true); err != nil {
+		jsonError(c, http.StatusInternalServerError, "tailscale_error", err.Error())
+		return nil
 	}
 
-	if err := r.tsClient.SetDeviceName(req.Context(), e.TailscaleDeviceID, e.ExpectedHostname); err != nil {
+	if err := r.tsClient.SetDeviceName(c.Context(), e.TailscaleDeviceID, e.ExpectedHostname); err != nil {
 		log.Printf("warning: set device name %s failed: %v", e.ExpectedHostname, err)
 	}
 
 	if err := r.store.ApproveEnrollment(enrollmentID, u.ID); err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"status": "approved",
+	jsonResponse(c, http.StatusOK, statusResponse{
+		Status: "approved",
 	})
+	return nil
 }
 
 // POST /api/v1/admin/enrollments/{id}/reject
-func (r *Router) handleRejectEnrollment(w http.ResponseWriter, req *http.Request) {
-	enrollmentID := req.PathValue("id")
+func (r *Router) handleRejectEnrollment(c fiber.Ctx) error {
+	enrollmentID := c.Params("id")
 
-	var body struct {
-		BlockUser bool `json:"blockUser"`
-	}
-	_ = json.NewDecoder(req.Body).Decode(&body)
+	var body rejectEnrollmentRequest
+	_ = json.NewDecoder(bytes.NewReader(c.Body())).Decode(&body)
 
 	e, err := r.store.GetEnrollment(enrollmentID)
 	if err != nil || e == nil {
-		jsonError(w, http.StatusNotFound, "not_found", "enrollment not found")
-		return
+		jsonError(c, http.StatusNotFound, "not_found", "enrollment not found")
+		return nil
 	}
 
 	if e.TailscaleDeviceID != "" {
-		_ = r.tsClient.DeleteDevice(req.Context(), e.TailscaleDeviceID)
+		_ = r.tsClient.DeleteDevice(c.Context(), e.TailscaleDeviceID)
 	}
 
 	if _, err := r.store.RejectEnrollment(enrollmentID); err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
 	if body.BlockUser {
 		devIDs, _ := r.store.BlockUser(e.UserID)
 		for _, devID := range devIDs {
-			_ = r.tsClient.DeleteDevice(req.Context(), devID)
+			_ = r.tsClient.DeleteDevice(c.Context(), devID)
 		}
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"status": "rejected",
+	jsonResponse(c, http.StatusOK, statusResponse{
+		Status: "rejected",
 	})
+	return nil
 }
 
 // POST /api/v1/admin/devices/{id}/revoke
-func (r *Router) handleRevokeDevice(w http.ResponseWriter, req *http.Request) {
-	deviceID := req.PathValue("id")
+func (r *Router) handleRevokeDevice(c fiber.Ctx) error {
+	deviceID := c.Params("id")
 
 	tsDevID, err := r.store.RevokeDevice(deviceID)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
 	if tsDevID != "" {
-		_ = r.tsClient.DeleteDevice(req.Context(), tsDevID)
+		_ = r.tsClient.DeleteDevice(c.Context(), tsDevID)
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"status": "revoked",
+	jsonResponse(c, http.StatusOK, statusResponse{
+		Status: "revoked",
 	})
+	return nil
 }
 
 // POST /api/v1/admin/users/{id}/block
-func (r *Router) handleBlockUser(w http.ResponseWriter, req *http.Request) {
-	userID := req.PathValue("id")
+func (r *Router) handleBlockUser(c fiber.Ctx) error {
+	userID := c.Params("id")
 
 	devIDs, err := r.store.BlockUser(userID)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
 	for _, devID := range devIDs {
-		_ = r.tsClient.DeleteDevice(req.Context(), devID)
+		_ = r.tsClient.DeleteDevice(c.Context(), devID)
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"status": "blocked",
+	jsonResponse(c, http.StatusOK, statusResponse{
+		Status: "blocked",
 	})
+	return nil
 }
 
 // POST /api/v1/admin/servers
-func (r *Router) handleCreateServer(w http.ResponseWriter, req *http.Request) {
-	u := auth.UserFromContext(req.Context())
+func (r *Router) handleCreateServer(c fiber.Ctx) error {
+	u := auth.UserFromContext(c.Context())
 
-	var body struct {
-		Name     string   `json:"name"`
-		Region   string   `json:"region"`
-		Forwards []string `json:"forwards"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
+	var body createServerRequest
+	if err := json.NewDecoder(bytes.NewReader(c.Body())).Decode(&body); err != nil {
+		jsonError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return nil
 	}
 
 	hostname, err := cli.FormatNodeHostname("server", body.Name)
 	if err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_name", err.Error())
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_name", err.Error())
+		return nil
 	}
 
 	if !r.tsClient.Configured() {
-		jsonError(w, http.StatusServiceUnavailable, "tailscale_unconfigured", "tailscale oauth is not configured")
-		return
+		jsonError(c, http.StatusServiceUnavailable, "tailscale_unconfigured", "tailscale oauth is not configured")
+		return nil
 	}
 
-	_, authKey, err := r.tsClient.CreateServerKey(req.Context())
+	_, authKey, err := r.tsClient.CreateServerKey(c.Context())
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "tailscale_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "tailscale_error", err.Error())
+		return nil
 	}
 
 	var tokenBytes [32]byte
@@ -647,8 +647,8 @@ func (r *Router) handleCreateServer(w http.ResponseWriter, req *http.Request) {
 
 	forwardsJSON, err := json.Marshal(body.Forwards)
 	if err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_forwards", err.Error())
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_forwards", err.Error())
+		return nil
 	}
 
 	serverID := store.NewID()
@@ -665,40 +665,38 @@ func (r *Router) handleCreateServer(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if err := r.store.CreateGameServer(srv); err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"serverId":     serverID,
-		"hostname":     hostname,
-		"authKey":      authKey,
-		"serviceToken": serviceToken,
+	jsonResponse(c, http.StatusOK, createServerResponse{
+		ServerID:     serverID,
+		Hostname:     hostname,
+		AuthKey:      authKey,
+		ServiceToken: serviceToken,
 	})
+	return nil
 }
 
 // POST /api/v1/internal/servers/{id}/register
-func (r *Router) handleRegisterServer(w http.ResponseWriter, req *http.Request) {
-	srv := auth.ServerFromContext(req.Context())
-	serverID := req.PathValue("id")
+func (r *Router) handleRegisterServer(c fiber.Ctx) error {
+	srv := auth.ServerFromContext(c.Context())
+	serverID := c.Params("id")
 	if srv.ID != serverID {
-		jsonError(w, http.StatusForbidden, "forbidden", "server id does not match token")
-		return
+		jsonError(c, http.StatusForbidden, "forbidden", "server id does not match token")
+		return nil
 	}
 
-	var body struct {
-		NodeKey  string `json:"nodeKey"`
-		StableID string `json:"stableId"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		jsonError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
+	var body nodeIdentityRequest
+	if err := json.NewDecoder(bytes.NewReader(c.Body())).Decode(&body); err != nil {
+		jsonError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return nil
 	}
 
-	devices, err := r.tsClient.ListDevices(req.Context())
+	devices, err := r.tsClient.ListDevices(c.Context())
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "tailscale_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "tailscale_error", err.Error())
+		return nil
 	}
 
 	var matched *tsapi.Device
@@ -710,13 +708,13 @@ func (r *Router) handleRegisterServer(w http.ResponseWriter, req *http.Request) 
 	}
 
 	if matched == nil {
-		jsonError(w, http.StatusBadRequest, "device_not_found", "device with matching node key not found")
-		return
+		jsonError(c, http.StatusBadRequest, "device_not_found", "device with matching node key not found")
+		return nil
 	}
 
 	if !matched.Authorized {
-		jsonError(w, http.StatusBadRequest, "invalid_device", "server node must be preauthorized")
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_device", "server node must be preauthorized")
+		return nil
 	}
 
 	hasServerTag := false
@@ -727,47 +725,49 @@ func (r *Router) handleRegisterServer(w http.ResponseWriter, req *http.Request) 
 		}
 	}
 	if !hasServerTag {
-		jsonError(w, http.StatusBadRequest, "invalid_device", "server node lacks tag:gamescale-server")
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_device", "server node lacks tag:gamescale-server")
+		return nil
 	}
 
 	if matched.Hostname != srv.Hostname && matched.Name != srv.Hostname {
-		jsonError(w, http.StatusBadRequest, "invalid_device", fmt.Sprintf("hostname mismatch: got %q, expected %q", matched.Hostname, srv.Hostname))
-		return
+		jsonError(c, http.StatusBadRequest, "invalid_device", fmt.Sprintf("hostname mismatch: got %q, expected %q", matched.Hostname, srv.Hostname))
+		return nil
 	}
 
 	if err := r.store.RegisterGameServer(serverID, matched.ID, body.StableID); err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"status": "active",
+	jsonResponse(c, http.StatusOK, statusResponse{
+		Status: "active",
 	})
+	return nil
 }
 
 // GET /api/v1/internal/devices/by-stable-id/{stableId}
-func (r *Router) handleLookupDevice(w http.ResponseWriter, req *http.Request) {
-	stableID := req.PathValue("stableId")
+func (r *Router) handleLookupDevice(c fiber.Ctx) error {
+	stableID := c.Params("stableId")
 
 	dev, usr, err := r.store.GetDeviceByStableID(stableID)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+		jsonError(c, http.StatusInternalServerError, "store_error", err.Error())
+		return nil
 	}
 	if dev == nil || usr == nil {
-		jsonError(w, http.StatusNotFound, "not_found", "device not found")
-		return
+		jsonError(c, http.StatusNotFound, "not_found", "device not found")
+		return nil
 	}
 
 	allowed := dev.Status == "approved" && usr.Status == "active"
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"allowed":      allowed,
-		"userId":       usr.ID,
-		"email":        usr.Email,
-		"displayName":  usr.DisplayName,
-		"role":         usr.Role,
-		"deviceStatus": dev.Status,
-		"userStatus":   usr.Status,
+	jsonResponse(c, http.StatusOK, lookupDeviceResponse{
+		Allowed:      allowed,
+		UserID:       usr.ID,
+		Email:        usr.Email,
+		DisplayName:  usr.DisplayName,
+		Role:         usr.Role,
+		DeviceStatus: dev.Status,
+		UserStatus:   usr.Status,
 	})
+	return nil
 }

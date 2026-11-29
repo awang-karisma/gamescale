@@ -1,0 +1,56 @@
+@import "@fontsource-variable/public-sans";
+@import "@fontsource-variable/jetbrains-mono";
+@import "tailwindcss";
+
+:root {
+  font-family: "Public Sans Variable", sans-serif;
+  color: #20251f;
+  background: #f8f5ee;
+  font-synthesis: none;
+  --background: #f8f5ee; --foreground: #20251f; --border: #dad5c9; --input: #bdb8ac; --ring: #254a3a;
+  --primary: #254a3a; --primary-foreground: #ffffff; --secondary: #e9e7dc; --secondary-foreground: #20251f;
+  --muted: #efede4; --muted-foreground: #5a6057; --accent: #e8ece4; --accent-foreground: #20251f;
+  --destructive: #a42f2f; --destructive-foreground: #fff; --success: #e5efe4; --success-foreground: #254a3a;
+  --warning: #f5e8c9; --warning-foreground: #725110; --error: #f8e2df; --error-foreground: #872e2e;
+}
+@theme inline {
+  --color-background: var(--background); --color-foreground: var(--foreground); --color-border: var(--border); --color-input: var(--input); --color-ring: var(--ring);
+  --color-primary: var(--primary); --color-primary-foreground: var(--primary-foreground); --color-secondary: var(--secondary); --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted); --color-muted-foreground: var(--muted-foreground); --color-accent: var(--accent); --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive); --color-destructive-foreground: var(--destructive-foreground); --color-success: var(--success); --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning); --color-warning-foreground: var(--warning-foreground); --color-error: var(--error); --color-error-foreground: var(--error-foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 0; }
+::selection { background: #d7e3d5; color: #20251f; }
+:focus-visible { outline: 2px solid #254a3a; outline-offset: 3px; }
+.masthead { border-bottom: 1px solid var(--border); }
+.masthead-inner { max-width: 1088px; margin: 0 auto; padding: 20px 24px; min-height: 74px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 13px; }
+.brand-name { font-weight: 750; font-size: 17px; letter-spacing: -0.025em; }
+.brand-divider { width: 1px; height: 20px; background: var(--border); }
+.brand-label { color: var(--muted-foreground); font-size: 13px; font-weight: 550; }
+.actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.content { max-width: 1088px; margin: 0 auto; padding: 76px 24px 100px; }
+.heading-row { display: flex; align-items: end; justify-content: space-between; gap: 20px; flex-wrap: wrap; padding-bottom: 28px; }
+h1 { margin: 0; font-size: clamp(30px, 4vw, 40px); line-height: 1.12; letter-spacing: -0.035em; font-weight: 680; text-wrap: balance; }
+.introduction { color: var(--muted-foreground); margin: 12px 0 0; font-size: 15px; line-height: 1.5; }
+.count { white-space: nowrap; font-weight: 650; }
+.status-region { color: var(--muted-foreground); font-size: 14px; }
+.status-region:empty { display: none; }
+.state-panel { border-top: 1px solid var(--border); padding: 38px 0; }
+.state-title { color: var(--foreground); margin: 0 0 18px; font-size: 16px; }
+.notice { color: #725110; margin: 0 0 20px; }
+.notice button { height: auto; padding: 0 3px; }
+.working { margin: 0 0 16px; }
+.ledger { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.ledger-table { min-width: 550px; border-collapse: collapse; }
+.ledger-table th { height: 50px; font-size: 12px; font-weight: 650; letter-spacing: .02em; }
+.ledger-table td { padding: 19px 8px; vertical-align: top; }
+.ledger-table th:first-child, .ledger-table td:first-child { padding-left: 0; width: 46%; }
+.ledger-table th:last-child, .ledger-table td:last-child { padding-right: 0; }
+.hostname, .timestamp { font-family: "JetBrains Mono Variable", monospace; font-size: 12px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.hostname { font-weight: 600; overflow-wrap: anywhere; }
+.timestamp { color: var(--muted-foreground); white-space: nowrap; }
+.empty-state { padding: 30px 8px 34px 0; margin: 0; color: var(--muted-foreground); font-size: 14px; }
+@media (max-width: 600px) { .masthead-inner { padding: 16px; } .content { padding: 52px 16px 72px; } .heading-row { align-items: start; } .hostname { max-width: 210px; } }

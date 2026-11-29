@@ -4,3 +4,5 @@
 *.state
 state/
 .env
+/control/adminui/dist/
+/control/adminui/node_modules/
