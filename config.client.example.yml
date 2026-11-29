@@ -1,0 +1,40 @@
+# ==============================================================================
+# gamescale-client Configuration Example
+# Place this file as config.yml in the gamescale-client working directory
+# or pass via: gamescale-client --config /path/to/config.yml
+# ==============================================================================
+
+# Logical node name (produces hostname: gamescale-client-<name>)
+name: "player1"
+
+# URL of the gamescale-control service for managed Google login, dynamic catalog,
+# and machine authorization.
+control_api: "http://localhost:8080"
+
+# Target game server short name (e.g. "arena") or full Tailscale hostname/IP
+server: "arena"
+
+# Optional explicit forward rules: <proto>:<localSpec>[=<remotePort>]
+# If omitted when control_api is configured, forwards are automatically adopted
+# from the server's advertised catalog in gamescale-control.
+forward:
+  - "udp:127.0.0.1:17777=17777"
+  - "tcp:127.0.0.1:17778=17778"
+
+# Optional: direct Tailscale auth key (only needed when NOT using control_api)
+# authkey: "tskey-auth-..."
+
+# Optional: custom Tailscale coordination server URL (e.g. Headscale)
+# control_url: "https://headscale.example.com"
+
+# Directory for persistent tsnet and client state (defaults to ~/.config/gamescale-client)
+state_dir: "./data/client"
+
+# WireGuard UDP listen port (0 for automatic random port)
+wg_port: 0
+
+# Idle UDP session expiration timeout (default: 2m)
+udp_timeout: "2m"
+
+# Enable verbose Tailscale userspace netstack logging
+verbose: false

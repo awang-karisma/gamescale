@@ -1,0 +1,48 @@
+# ==============================================================================
+# gamescale-server Configuration Example
+# Place this file as config.yml in the gamescale-server working directory
+# or pass via: gamescale-server --config /path/to/config.yml
+# ==============================================================================
+
+# Logical node name (produces hostname: gamescale-server-<name>)
+name: "arena"
+
+# Optional explicit hostname override (mutually exclusive with 'name')
+# hostname: "gamescale-server-custom"
+
+# URL of the gamescale-control service for registration & peer identity enforcement
+control_api: "http://localhost:8080"
+
+# Game server ID assigned by gamescale-control during provisioning
+server_id: "your-server-id-from-admin-api"
+
+# Service token issued by gamescale-control for server internal authentication
+server_token: "your-service-token-from-admin-api"
+
+# Tailscale preauthorized auth key minted by gamescale-control
+authkey: "tskey-auth-..."
+
+# Optional: custom Tailscale coordination server URL (e.g. Headscale)
+# control_url: "https://headscale.example.com"
+
+# Directory for persistent tsnet node state (defaults to ~/.config/gamescale-server)
+state_dir: "./data/server"
+
+# Register as an ephemeral node (removed from Tailscale when offline)
+ephemeral: false
+
+# WireGuard UDP listen port (0 for automatic random port)
+wg_port: 41641
+
+# Idle UDP session expiration timeout (default: 2m)
+udp_timeout: "2m"
+
+# Enable verbose Tailscale userspace netstack logging
+verbose: false
+
+# Forwarding rules: <proto>:<tunnelPort>=<targetHost>:<targetPort>
+# tunnelPort: port exposed on the Tailscale network interface
+# targetHost: local or LAN IP/port of the backend game server process/container
+forward:
+  - "udp:17777=127.0.0.1:17777"
+  - "tcp:17778=127.0.0.1:17778"

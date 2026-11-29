@@ -1,0 +1,83 @@
+services:
+  # ----------------------------------------------------------------------------
+  # Gamescale Control Plane Service
+  # Handles Google OAuth login, Tailscale OAuth singleton, device approvals,
+  # server registration, and identity lookups.
+  # ----------------------------------------------------------------------------
+  control:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: control
+    container_name: gamescale-control
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - GAMESCALE_LISTEN_ADDR=:8080
+      - GAMESCALE_PUBLIC_URL=${GAMESCALE_PUBLIC_URL:-http://localhost:8080}
+      - GAMESCALE_MASTER_KEY=${GAMESCALE_MASTER_KEY}
+      - GAMESCALE_JWT_SECRET=${GAMESCALE_JWT_SECRET}
+      - GAMESCALE_GOOGLE_CLIENT_ID=${GAMESCALE_GOOGLE_CLIENT_ID}
+      - GAMESCALE_GOOGLE_CLIENT_SECRET=${GAMESCALE_GOOGLE_CLIENT_SECRET}
+      - GAMESCALE_BOOTSTRAP_ADMIN_EMAILS=${GAMESCALE_BOOTSTRAP_ADMIN_EMAILS}
+      - GAMESCALE_DB_PATH=/data/gamescale.db
+    volumes:
+      - control_data:/data
+    networks:
+      - gamescale-net
+
+  # ----------------------------------------------------------------------------
+  # Gamescale Server Tunnel Daemon
+  # Connects to Tailnet via userspace tsnet, registers with gamescale-control,
+  # forwards tunnel traffic to backend game server services, and enforces identity.
+  # ----------------------------------------------------------------------------
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: server
+    container_name: gamescale-server
+    restart: unless-stopped
+    depends_on:
+      - control
+    ports:
+      # Optional: expose WireGuard listen port for direct P2P connections
+      - "41641:41641/udp"
+    environment:
+      - GAMESCALE_NAME=${GAMESCALE_SERVER_NAME:-arena}
+      - GAMESCALE_AUTHKEY=${GAMESCALE_SERVER_AUTHKEY}
+      - GAMESCALE_CONTROL_API=http://control:8080
+      - GAMESCALE_SERVER_ID=${GAMESCALE_SERVER_ID}
+      - GAMESCALE_SERVER_TOKEN=${GAMESCALE_SERVER_TOKEN}
+      - GAMESCALE_FORWARD=${GAMESCALE_SERVER_FORWARD:-udp:17777=mock-game:17777,tcp:17778=mock-game:17778}
+      - GAMESCALE_WG_PORT=41641
+      - GAMESCALE_STATE_DIR=/data
+      - GAMESCALE_VERBOSE=${GAMESCALE_VERBOSE:-false}
+    volumes:
+      - server_data:/data
+    networks:
+      - gamescale-net
+
+  # ----------------------------------------------------------------------------
+  # Example Backend Target Service (Mock Game Server / Echo)
+  # Demonstrates traffic forwarding to containers within the same Docker network.
+  # ----------------------------------------------------------------------------
+  mock-game:
+    image: alpine:3.21
+    container_name: mock-game
+    restart: unless-stopped
+    command: >
+      sh -c "nc -lk -p 17778 -e cat & nc -lku -p 17777 -e cat"
+    networks:
+      - gamescale-net
+
+volumes:
+  control_data:
+    driver: local
+  server_data:
+    driver: local
+
+networks:
+  gamescale-net:
+    driver: bridge

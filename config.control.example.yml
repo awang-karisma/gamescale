@@ -1,0 +1,38 @@
+# ==============================================================================
+# gamescale-control Configuration Example
+# Place this file as config.yml in the gamescale-control working directory
+# or pass via: gamescale-control --config /path/to/config.yml
+# ==============================================================================
+
+# HTTP listener address for the control plane API
+listen_addr: ":8080"
+
+# Public URL used for Google OAuth redirects and client API endpoints
+public_url: "http://localhost:8080"
+
+# 64-hex character (32-byte) AES-256 master key for encrypting secrets in SQLite
+# Generate via: openssl rand -hex 32
+master_key: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+# Secret key for signing HS256 session JWTs (at least 32 bytes / 64 hex chars)
+# Generate via: openssl rand -hex 32
+jwt_secret: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+
+# Google OAuth 2.0 Client credentials (from Google Cloud Console)
+# Authorized redirect URI in Google Console must include:
+#   <public_url>/auth/google/callback
+google_client_id: "your-client-id.apps.googleusercontent.com"
+google_client_secret: "your-client-secret"
+
+# OpenID Connect discovery URL (default: https://accounts.google.com)
+google_issuer_url: "https://accounts.google.com"
+
+# Tailscale API base URL (default: https://api.tailscale.com)
+tsapi_base_url: "https://api.tailscale.com"
+
+# List of Google account emails granted "admin" role and "active" status on first login
+bootstrap_admin_emails:
+  - "admin@example.com"
+
+# SQLite database file path (WAL mode, busy timeout 5000ms enabled automatically)
+db_path: "gamescale.db"

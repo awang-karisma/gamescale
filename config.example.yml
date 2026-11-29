@@ -1,0 +1,65 @@
+# ==============================================================================
+# gamescale Configuration Reference (config.yml)
+#
+# Every gamescale binary (gamescale-control, gamescale-server, gamescale-client)
+# reads config.yml from the current working directory by default.
+#
+# Configuration precedence hierarchy:
+#   1. CLI flags (e.g. --control-api, --name, --server)
+#   2. Environment variables (e.g. GAMESCALE_*, TS_AUTHKEY, TS_CONTROL_URL)
+#   3. config.yml in current directory (or user config dir ~/.config/<app>)
+#   4. Built-in defaults
+#
+# Copy the relevant template for your target application:
+#   cp config.control.example.yml config.yml   # for gamescale-control
+#   cp config.server.example.yml config.yml    # for gamescale-server
+#   cp config.client.example.yml config.yml    # for gamescale-client
+#
+# All keys support both snake_case (listen_addr) and kebab-case (listen-addr).
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. gamescale-control options (see config.control.example.yml)
+# ------------------------------------------------------------------------------
+# listen_addr: ":8080"
+# public_url: "http://localhost:8080"
+# master_key: "64-hex-char-aes-256-master-key"
+# jwt_secret: "64-hex-char-or-32-byte-secret"
+# google_client_id: "your-id.apps.googleusercontent.com"
+# google_client_secret: "your-secret"
+# google_issuer_url: "https://accounts.google.com"
+# tsapi_base_url: "https://api.tailscale.com"
+# bootstrap_admin_emails:
+#   - "admin@example.com"
+# db_path: "gamescale.db"
+
+# ------------------------------------------------------------------------------
+# 2. gamescale-server options (see config.server.example.yml)
+# ------------------------------------------------------------------------------
+# name: "arena"
+# control_api: "http://localhost:8080"
+# server_id: "srv-..."
+# server_token: "token-..."
+# authkey: "tskey-auth-..."
+# state_dir: "./data/server"
+# ephemeral: false
+# wg_port: 41641
+# udp_timeout: "2m"
+# verbose: false
+# forward:
+#   - "udp:17777=127.0.0.1:17777"
+#   - "tcp:17778=127.0.0.1:17778"
+
+# ------------------------------------------------------------------------------
+# 3. gamescale-client options (see config.client.example.yml)
+# ------------------------------------------------------------------------------
+# name: "player1"
+# control_api: "http://localhost:8080"
+# server: "arena"
+# state_dir: "./data/client"
+# wg_port: 0
+# udp_timeout: "2m"
+# verbose: false
+# forward:
+#   - "udp:127.0.0.1:17777=17777"
+#   - "tcp:127.0.0.1:17778=17778"

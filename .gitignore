@@ -1,0 +1,6 @@
+/docs/
+/gamescale-server
+/gamescale-client
+*.state
+state/
+.env
