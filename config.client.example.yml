@@ -7,6 +7,9 @@
 # Logical node name (produces hostname: gamescale-client-<name>)
 name: "player1"
 
+# Optional explicit hostname override (only when NOT using control_api; mutually exclusive with 'name')
+# hostname: "gamescale-client-custom"
+
 # URL of the gamescale-control service for managed Google login, dynamic catalog,
 # and machine authorization.
 control_api: "http://localhost:8080"
@@ -26,6 +29,9 @@ forward:
 
 # Optional: custom Tailscale coordination server URL (e.g. Headscale)
 # control_url: "https://headscale.example.com"
+
+# Register as an ephemeral node (only when NOT using control_api; removed from Tailscale when offline)
+# ephemeral: false
 
 # Directory for persistent tsnet and client state (defaults to ~/.config/gamescale-client)
 state_dir: "./data/client"

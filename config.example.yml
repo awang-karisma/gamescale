@@ -37,10 +37,12 @@
 # 2. gamescale-server options (see config.server.example.yml)
 # ------------------------------------------------------------------------------
 # name: "arena"
+# hostname: "gamescale-server-custom"
 # control_api: "http://localhost:8080"
 # server_id: "srv-..."
 # server_token: "token-..."
 # authkey: "tskey-auth-..."
+# control_url: "https://headscale.example.com"
 # state_dir: "./data/server"
 # ephemeral: false
 # wg_port: 41641
@@ -54,8 +56,12 @@
 # 3. gamescale-client options (see config.client.example.yml)
 # ------------------------------------------------------------------------------
 # name: "player1"
+# hostname: "gamescale-client-custom"
 # control_api: "http://localhost:8080"
 # server: "arena"
+# authkey: "tskey-auth-..."
+# control_url: "https://headscale.example.com"
+# ephemeral: false
 # state_dir: "./data/client"
 # wg_port: 0
 # udp_timeout: "2m"
