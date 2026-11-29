@@ -13,23 +13,29 @@ permissions:
 
 jobs:
   test:
-    name: Run Tests
+    name: Test (${{ matrix.suite }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        suite: [unit, e2e]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.24'
           check-latest: true
+          cache: true
 
-      - name: Run Go test suite
-        run: go test -race -count=1 ./...
+      - name: Run unit tests
+        if: matrix.suite == 'unit'
+        run: go test -race -count=1 ./client/... ./control/... ./internal/... ./server/... ./scripts/...
 
+      - name: Run e2e tests
+        if: matrix.suite == 'e2e'
+        run: go test -race -count=1 ./e2e/...
   version:
     name: Determine SemVer
     runs-on: ubuntu-latest
@@ -55,7 +61,7 @@ jobs:
 
   build-binaries:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
-    needs: [test, version]
+    needs: [version]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -107,7 +113,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [version, build-binaries]
+    needs: [test, version, build-binaries]
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
@@ -135,7 +141,7 @@ jobs:
 
   publish-docker:
     name: Docker Image (${{ matrix.target }})
-    needs: [test, version]
+    needs: [version]
     runs-on: ubuntu-latest
     continue-on-error: true
     strategy:

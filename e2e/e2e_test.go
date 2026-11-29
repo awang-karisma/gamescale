@@ -355,16 +355,11 @@ func TestCompiledBinariesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	buildBin := func(pkg, out string) {
-		t.Helper()
-		cmd := exec.Command("go", "build", "-o", out, pkg)
-		cmd.Dir = repoRoot
-		if raw, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go build %s failed: %v\n%s", pkg, err, raw)
-		}
+	buildCmd := exec.Command("go", "build", "-trimpath", "-o", binDir+"/", "./server/cmd/gamescale-server", "./client/cmd/gamescale-client")
+	buildCmd.Dir = repoRoot
+	if raw, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build binaries failed: %v\n%s", err, raw)
 	}
-	buildBin("./server/cmd/gamescale-server", srvBin)
-	buildBin("./client/cmd/gamescale-client", cliBin)
 
 	cleanEnv := func() []string {
 		var env []string
