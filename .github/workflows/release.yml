@@ -64,10 +64,6 @@ jobs:
             goarch: amd64
           - goos: linux
             goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
           - goos: windows
             goarch: amd64
     steps:
@@ -80,27 +76,21 @@ jobs:
           go-version: '1.24'
           check-latest: true
 
-      - name: Compile and package binaries
+      - name: Compile all binaries concurrently and package
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          EXT=""
-          if [ "$GOOS" = "windows" ]; then
-            EXT=".exe"
-          fi
+          mkdir -p bin dist
+          echo "Compiling binaries concurrently for ${GOOS}/${GOARCH} (v${VERSION})..."
+          CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath \
+            -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION}" \
+            -o ./bin/ \
+            ./server/cmd/gamescale-server \
+            ./client/cmd/gamescale-client \
+            ./control/cmd/gamescale-control
 
-          mkdir -p bin
-          for bin in gamescale-server gamescale-client gamescale-control; do
-            echo "Building ${bin} for ${GOOS}/${GOARCH} (v${VERSION})..."
-            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath \
-              -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION}" \
-              -o "bin/${bin}${EXT}" \
-              "./${bin#gamescale-}/cmd/${bin}"
-          done
-
-          mkdir -p dist
           ARCHIVE_NAME="gamescale_${VERSION}_${GOOS}_${GOARCH}"
           if [ "$GOOS" = "windows" ]; then
             (cd bin && zip -9 "../dist/${ARCHIVE_NAME}.zip" *)
@@ -144,10 +134,13 @@ jobs:
             dist/*
 
   publish-docker:
-    name: Build & Push Container Images
+    name: Docker Image (${{ matrix.target }})
     needs: [test, version]
     runs-on: ubuntu-latest
     continue-on-error: true
+    strategy:
+      matrix:
+        target: [control, server]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -165,48 +158,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata for Control image
-        id: meta-control
+      - name: Extract metadata for ${{ matrix.target }}
+        id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}/gamescale-control
+          images: ghcr.io/${{ github.repository }}/gamescale-${{ matrix.target }}
           tags: |
             type=raw,value=${{ needs.version.outputs.version }}
             type=raw,value=${{ needs.version.outputs.tag }}
             type=raw,value=latest,enable=${{ needs.version.outputs.prerelease != 'true' }}
             type=raw,value=dev,enable=${{ needs.version.outputs.prerelease == 'true' }}
 
-      - name: Build and push Control image
+      - name: Build and push ${{ matrix.target }} image
         uses: docker/build-push-action@v6
         with:
           context: .
-          target: control
+          target: ${{ matrix.target }}
           push: true
-          tags: ${{ steps.meta-control.outputs.tags }}
-          labels: ${{ steps.meta-control.outputs.labels }}
-          platforms: linux/amd64,linux/arm64
-          build-args: |
-            VERSION=${{ needs.version.outputs.version }}
-
-      - name: Extract metadata for Server image
-        id: meta-server
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}/gamescale-server
-          tags: |
-            type=raw,value=${{ needs.version.outputs.version }}
-            type=raw,value=${{ needs.version.outputs.tag }}
-            type=raw,value=latest,enable=${{ needs.version.outputs.prerelease != 'true' }}
-            type=raw,value=dev,enable=${{ needs.version.outputs.prerelease == 'true' }}
-
-      - name: Build and push Server image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: server
-          push: true
-          tags: ${{ steps.meta-server.outputs.tags }}
-          labels: ${{ steps.meta-server.outputs.labels }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64,linux/arm64
           build-args: |
             VERSION=${{ needs.version.outputs.version }}
