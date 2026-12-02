@@ -256,6 +256,12 @@ func TestClientForwardingRemappingAndAsymmetricACL(t *testing.T) {
 		if !strings.Contains(logs, "ready: forwarding 2 rule(s) -> sim-server") {
 			return fmt.Errorf("missing ready log:\n%s", logs)
 		}
+		if !strings.Contains(logs, fmt.Sprintf("connect game to %s (udp -> sim-server:17777)", bound[0].LocalAddr)) {
+			return fmt.Errorf("missing UDP connect log:\n%s", logs)
+		}
+		if !strings.Contains(logs, fmt.Sprintf("connect game to %s (tcp -> sim-server:17778)", bound[1].LocalAddr)) {
+			return fmt.Errorf("missing TCP connect log:\n%s", logs)
+		}
 		if !strings.Contains(logs, "peer path target=sim-server") {
 			return fmt.Errorf("missing peer path log:\n%s", logs)
 		}
@@ -360,5 +366,95 @@ func TestClientUDPIdleSessionExpiry(t *testing.T) {
 			return errors.New("waiting for expiry log")
 		}
 		return nil
+	})
+}
+
+func TestClientAutoLocalIPBindingAndError(t *testing.T) {
+	const sharedKey = "tskey-auth-autolocal-shared"
+	controlURL, _ := startControl(t, sharedKey)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	t.Run("replaces 127.0.0.1 rules with detected IP and logs ip:port", func(t *testing.T) {
+		var cliLogs syncLog
+		cliTunnel, err := New(Config{
+			CommonFlags: cli.CommonFlags{
+				Hostname:   "gs-cli-auto",
+				AuthKey:    sharedKey,
+				ControlURL: controlURL,
+				Ephemeral:  true,
+				UDPTimeout: 2 * time.Minute,
+			},
+			Server:      "sim-server",
+			AutoLocalIP: true,
+			Forwards: []ForwardRule{
+				{Proto: fwd.ProtoUDP, LocalAddr: netip.MustParseAddrPort("127.0.0.1:0"), RemotePort: 17777},
+				{Proto: fwd.ProtoTCP, LocalAddr: netip.MustParseAddrPort("127.0.0.3:0"), RemotePort: 17778},
+			},
+		}, tsnode.Options{Logf: cliLogs.Logf})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cliTunnel.Close()
+
+		detectedIP := netip.MustParseAddr("127.0.0.2")
+		cliTunnel.detectLocalIP = func() (netip.Addr, error) {
+			return detectedIP, nil
+		}
+
+		if err := cliTunnel.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		bound := cliTunnel.BoundForwards()
+		if len(bound) != 2 {
+			t.Fatalf("bound len=%d want 2", len(bound))
+		}
+		if bound[0].LocalAddr.Addr() != detectedIP {
+			t.Fatalf("bound[0] addr=%s want %s", bound[0].LocalAddr.Addr(), detectedIP)
+		}
+		if bound[1].LocalAddr.Addr() != netip.MustParseAddr("127.0.0.3") {
+			t.Fatalf("bound[1] explicit non-127.0.0.1 addr=%s want 127.0.0.3", bound[1].LocalAddr.Addr())
+		}
+
+		logs := cliLogs.String()
+		wantUDP := fmt.Sprintf("connect game to %s (udp -> sim-server:17777)", bound[0].LocalAddr)
+		if !strings.Contains(logs, wantUDP) {
+			t.Fatalf("missing log %q in:\n%s", wantUDP, logs)
+		}
+		wantTCP := fmt.Sprintf("connect game to %s (tcp -> sim-server:17778)", bound[1].LocalAddr)
+		if !strings.Contains(logs, wantTCP) {
+			t.Fatalf("missing log %q in:\n%s", wantTCP, logs)
+		}
+	})
+
+	t.Run("fails Start when auto local IP detection fails", func(t *testing.T) {
+		cliTunnel, err := New(Config{
+			CommonFlags: cli.CommonFlags{
+				Hostname:   "gs-cli-auto-err",
+				AuthKey:    sharedKey,
+				ControlURL: controlURL,
+				Ephemeral:  true,
+				UDPTimeout: 2 * time.Minute,
+			},
+			Server:      "sim-server",
+			AutoLocalIP: true,
+			Forwards: []ForwardRule{
+				{Proto: fwd.ProtoUDP, LocalAddr: netip.MustParseAddrPort("127.0.0.1:0"), RemotePort: 17777},
+			},
+		}, tsnode.Options{Logf: logger.Discard})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cliTunnel.Close()
+
+		cliTunnel.detectLocalIP = func() (netip.Addr, error) {
+			return netip.Addr{}, errors.New("no route")
+		}
+
+		if err := cliTunnel.Start(ctx); err == nil {
+			t.Fatal("expected Start error when detectLocalIP fails")
+		}
 	})
 }

@@ -26,10 +26,10 @@ func (r ForwardRule) String() string {
 // Config configures the client tunnel daemon.
 type Config struct {
 	cli.CommonFlags
-	Server   string
-	Forwards []ForwardRule
+	Server      string
+	Forwards    []ForwardRule
+	AutoLocalIP bool
 }
-
 // ForwardList implements flag.Value for repeatable/comma-separated --forward flags.
 type ForwardList []ForwardRule
 

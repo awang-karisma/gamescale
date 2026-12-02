@@ -24,6 +24,10 @@ forward:
   - "udp:127.0.0.1:17777=17777"
   - "tcp:127.0.0.1:17778=17778"
 
+# Automatically detect and bind to the machine's local LAN IP instead of 127.0.0.1
+# Useful for games (e.g. Source engine / L4D2) that have trouble connecting to loopback.
+auto_local_ip: false
+
 # Optional: direct Tailscale auth key (only needed when NOT using control_api)
 # authkey: "tskey-auth-..."
 

@@ -332,6 +332,7 @@ forward:
 | `hostname` | `--hostname` | `GAMESCALE_HOSTNAME` | `""` | Explicit hostname override (standalone mode only) |
 | `control_url` | `--control-url` | `GAMESCALE_CONTROL_URL`, `TS_CONTROL_URL` | `""` | Optional custom Tailscale coordination server (e.g. Headscale) |
 | `forward` | `--forward` | `GAMESCALE_FORWARD` | `[]` *(catalog default)* | Local forward rules: `<proto>:<localSpec>[=<remotePort>]` |
+| `auto_local_ip` | `--auto-local-ip` | `GAMESCALE_AUTO_LOCAL_IP` | `false` | Automatically detect and bind to the machine's local IP instead of `127.0.0.1` |
 | `state_dir` | `--state-dir` | `GAMESCALE_STATE_DIR` | `~/.config/gamescale-client` | Persistent tsnet & client enrollment state directory |
 | `ephemeral` | `--ephemeral` | `GAMESCALE_EPHEMERAL` | `false` | Register as ephemeral node (standalone mode only) |
 | `wg_port` | `--wg-port` | `GAMESCALE_WG_PORT` | `0` (auto) | WireGuard UDP listen port |

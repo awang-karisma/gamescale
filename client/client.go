@@ -41,10 +41,11 @@ func (s *udpSession) Close() error {
 // Client binds local TCP and UDP sockets and forwards traffic over the tailnet
 // to the configured gamescale server node.
 type Client struct {
-	cfg      Config
-	logf     func(string, ...any)
-	node     *tsnode.Node
-	sessions *fwd.SessionTable[udpSessionKey, *udpSession]
+	cfg           Config
+	logf          func(string, ...any)
+	node          *tsnode.Node
+	sessions      *fwd.SessionTable[udpSessionKey, *udpSession]
+	detectLocalIP func() (netip.Addr, error)
 
 	mu           sync.Mutex
 	started      bool
@@ -60,7 +61,6 @@ type Client struct {
 	closeOnce    sync.Once
 	closeErr     error
 }
-
 // New validates cfg and creates an unstarted Client.
 func New(cfg Config, opts tsnode.Options) (*Client, error) {
 	if err := cfg.Validate(); err != nil {
@@ -88,10 +88,11 @@ func New(cfg Config, opts tsnode.Options) (*Client, error) {
 	}
 
 	return &Client{
-		cfg:      cfg,
-		logf:     logf,
-		node:     node,
-		sessions: fwd.NewSessionTable[udpSessionKey, *udpSession](),
+		cfg:           cfg,
+		logf:          logf,
+		node:          node,
+		sessions:      fwd.NewSessionTable[udpSessionKey, *udpSession](),
+		detectLocalIP: DetectLocalIP,
 	}, nil
 }
 
@@ -149,14 +150,39 @@ func (c *Client) Start(ctx context.Context) error {
 	var tcpItems []pendingTCP
 	var udpItems []pendingUDP
 
+	var autoIP netip.Addr
+	if c.cfg.AutoLocalIP {
+		for _, rule := range c.cfg.Forwards {
+			if rule.LocalAddr.Addr() == loopbackIPv4 {
+				detect := c.detectLocalIP
+				if detect == nil {
+					detect = DetectLocalIP
+				}
+				ip, err := detect()
+				if err != nil {
+					c.mu.Unlock()
+					_ = c.Close()
+					return fmt.Errorf("auto-detect local IP: %w", err)
+				}
+				autoIP = ip
+				break
+			}
+		}
+	}
+
 	for idx, rule := range c.cfg.Forwards {
+		localAddr := rule.LocalAddr
+		if autoIP.IsValid() && localAddr.Addr() == loopbackIPv4 {
+			localAddr = netip.AddrPortFrom(autoIP, localAddr.Port())
+		}
+
 		switch rule.Proto {
 		case fwd.ProtoTCP:
-			ln, err := net.Listen(fwd.TCPNetFor(rule.LocalAddr.Addr()), rule.LocalAddr.String())
+			ln, err := net.Listen(fwd.TCPNetFor(localAddr.Addr()), localAddr.String())
 			if err != nil {
 				c.mu.Unlock()
 				_ = c.Close()
-				return fmt.Errorf("listen local tcp %s: %w", rule.LocalAddr, err)
+				return fmt.Errorf("listen local tcp %s: %w", localAddr, err)
 			}
 			actualAP := ln.Addr().(*net.TCPAddr).AddrPort()
 			bf := BoundForward{Proto: rule.Proto, LocalAddr: actualAP, RemotePort: rule.RemotePort}
@@ -165,11 +191,11 @@ func (c *Client) Start(ctx context.Context) error {
 			tcpItems = append(tcpItems, pendingTCP{ln: ln, bf: bf})
 
 		case fwd.ProtoUDP:
-			pc, err := net.ListenUDP(fwd.UDPNetFor(rule.LocalAddr.Addr()), net.UDPAddrFromAddrPort(rule.LocalAddr))
+			pc, err := net.ListenUDP(fwd.UDPNetFor(localAddr.Addr()), net.UDPAddrFromAddrPort(localAddr))
 			if err != nil {
 				c.mu.Unlock()
 				_ = c.Close()
-				return fmt.Errorf("listen local udp %s: %w", rule.LocalAddr, err)
+				return fmt.Errorf("listen local udp %s: %w", localAddr, err)
 			}
 			actualAP := pc.LocalAddr().(*net.UDPAddr).AddrPort()
 			bf := BoundForward{Proto: rule.Proto, LocalAddr: actualAP, RemotePort: rule.RemotePort}
@@ -178,6 +204,7 @@ func (c *Client) Start(ctx context.Context) error {
 			udpItems = append(udpItems, pendingUDP{ruleIdx: idx, pc: pc, bf: bf})
 		}
 	}
+	bound := append([]BoundForward(nil), c.bound...)
 	c.mu.Unlock()
 
 	for _, item := range tcpItems {
@@ -194,6 +221,9 @@ func (c *Client) Start(ctx context.Context) error {
 	})
 
 	c.logf("ready: forwarding %d rule(s) -> %s", len(c.cfg.Forwards), c.cfg.Server)
+	for _, bf := range bound {
+		c.logf("connect game to %s (%s -> %s:%d)", bf.LocalAddr, bf.Proto, c.cfg.Server, bf.RemotePort)
+	}
 	return nil
 }
 

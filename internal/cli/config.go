@@ -207,19 +207,8 @@ func CommonFromViper(v *viper.Viper) (CommonFlags, error) {
 	}
 
 	getBool := func(keys ...string) bool {
-		for _, k := range keys {
-			if v.InConfig(k) {
-				return v.GetBool(k)
-			}
-		}
-		for _, k := range keys {
-			if v.IsSet(k) {
-				return v.GetBool(k)
-			}
-		}
-		return false
+		return GetBoolFromViper(v, keys...)
 	}
-
 	cfg := CommonFlags{
 		ConfigFile:  GetStringFromViper(v, "config"),
 		Hostname:    GetStringFromViper(v, "hostname"),
@@ -257,6 +246,23 @@ func GetStringFromViper(v *viper.Viper, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// GetBoolFromViper checks keys in order (preferring values from config file,
+// while preserving Viper's flag/env precedence on the matched key) and returns
+// the resolved boolean value.
+func GetBoolFromViper(v *viper.Viper, keys ...string) bool {
+	for _, k := range keys {
+		if v.InConfig(k) {
+			return v.GetBool(k)
+		}
+	}
+	for _, k := range keys {
+		if v.IsSet(k) {
+			return v.GetBool(k)
+		}
+	}
+	return false
 }
 
 // StringSliceFromViper reads a string list from v, splitting string values
