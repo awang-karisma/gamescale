@@ -10,6 +10,7 @@ import (
 
 	"gamescale/internal/cli"
 	"gamescale/internal/tsnode"
+	"gamescale/internal/updater"
 	"gamescale/server"
 	"gamescale/server/controlapi"
 )
@@ -78,6 +79,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
 		os.Exit(2)
 	}
+
+	updater.RunOnLaunch("gamescale-server", cli.Version, common.NoUpdate)
 
 	srv, err := server.New(cfg, tsnode.Options{})
 	if err != nil {

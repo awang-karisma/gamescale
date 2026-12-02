@@ -220,6 +220,7 @@ func CommonFromViper(v *viper.Viper) (CommonFlags, error) {
 		Ephemeral:   getBool("ephemeral"),
 		UDPTimeout:  udpTimeout,
 		Verbose:     getBool("verbose"),
+		NoUpdate:    getBool("no-update", "no_update"),
 		wgPortRaw:   wgRaw,
 		wgPortBound: true,
 	}

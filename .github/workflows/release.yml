@@ -107,7 +107,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
-      - name: Compile all binaries concurrently and package
+      - name: Compile all binaries concurrently
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -122,12 +122,14 @@ jobs:
             ./client/cmd/gamescale-client \
             ./control/cmd/gamescale-control
 
-          ARCHIVE_NAME="gamescale_${VERSION}_${GOOS}_${GOARCH}"
+          EXT=""
           if [ "$GOOS" = "windows" ]; then
-            (cd bin && zip -9 "../dist/${ARCHIVE_NAME}.zip" *)
-          else
-            tar -czf "dist/${ARCHIVE_NAME}.tar.gz" -C bin .
+            EXT=".exe"
           fi
+
+          for APP in gamescale-server gamescale-client gamescale-control; do
+            cp "bin/${APP}${EXT}" "dist/${APP}_${VERSION}_${GOOS}_${GOARCH}${EXT}"
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

@@ -6,72 +6,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
-	"strconv"
 	"strings"
+
+	"gamescale/internal/version"
 )
 
-var (
-	releaseTagRegex   = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)$`)
-	breakingRegex     = regexp.MustCompile(`(?m)(^BREAKING[ -]CHANGE:|^[a-zA-Z0-9_-]+(\([^)]+\))?!:)`)
-	featRegex         = regexp.MustCompile(`(?m)^feat(\([^)]+\))?:`)
-)
 
-type BumpType int
-
-const (
-	BumpPatch BumpType = iota
-	BumpMinor
-	BumpMajor
-)
-
-type Version struct {
-	Major int
-	Minor int
-	Patch int
-}
-
-func (v Version) String() string {
-	return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
-}
-
-func (v Version) Bump(bump BumpType) Version {
-	switch bump {
-	case BumpMajor:
-		return Version{Major: v.Major + 1, Minor: 0, Patch: 0}
-	case BumpMinor:
-		return Version{Major: v.Major, Minor: v.Minor + 1, Patch: 0}
-	default:
-		return Version{Major: v.Major, Minor: v.Minor, Patch: v.Patch + 1}
-	}
-}
-
-func ParseVersion(s string) (Version, error) {
-	m := releaseTagRegex.FindStringSubmatch(strings.TrimSpace(s))
-	if m == nil {
-		return Version{}, fmt.Errorf("invalid release tag: %q", s)
-	}
-	major, _ := strconv.Atoi(m[1])
-	minor, _ := strconv.Atoi(m[2])
-	patch, _ := strconv.Atoi(m[3])
-	return Version{Major: major, Minor: minor, Patch: patch}, nil
-}
-
-func DetectBump(commitLogs string) BumpType {
-	if breakingRegex.MatchString(commitLogs) {
-		return BumpMajor
-	}
-	if featRegex.MatchString(commitLogs) {
-		return BumpMinor
-	}
-	return BumpPatch
-}
-
-func GetLatestReleaseTag() (string, Version, error) {
+func GetLatestReleaseTag() (string, version.Version, error) {
 	cmd := exec.Command("git", "tag", "-l", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-v:refname")
 	out, err := cmd.Output()
 	if err != nil {
-		return "", Version{}, err
+		return "", version.Version{}, err
 	}
 
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -80,11 +25,11 @@ func GetLatestReleaseTag() (string, Version, error) {
 		if line == "" {
 			continue
 		}
-		if v, err := ParseVersion(line); err == nil {
+		if v, err := version.ParseStable(line); err == nil {
 			return line, v, nil
 		}
 	}
-	return "", Version{}, errors.New("no release tags found")
+	return "", version.Version{}, errors.New("no release tags found")
 }
 
 func GetCommitLogsSince(tag string) (string, error) {
@@ -117,22 +62,27 @@ func ComputeVersion(branch, runNumber, sha string) (Result, error) {
 		return Result{}, fmt.Errorf("read commit logs: %w", err)
 	}
 
-	bump := DetectBump(commitLogs)
+	return ComputeNextVersion(hasTag, latestVer, commitLogs, branch, runNumber, sha), nil
+}
 
-	var nextVer Version
+// ComputeNextVersion computes the next release or dev pre-release version from
+// an optional latest stable version, commit logs, and CI branch metadata.
+func ComputeNextVersion(hasTag bool, latestVer version.Version, commitLogs, branch, runNumber, sha string) Result {
+	bump := version.DetectBump(commitLogs)
+
+	var nextVer version.Version
 	if !hasTag {
-		if bump == BumpMajor {
-			nextVer = Version{Major: 1, Minor: 0, Patch: 0}
+		if bump == version.BumpMajor {
+			nextVer = version.Version{Major: 1, Minor: 0, Patch: 0}
 		} else {
 			// Initial default base version is 0.1.0
-			nextVer = Version{Major: 0, Minor: 1, Patch: 0}
+			nextVer = version.Version{Major: 0, Minor: 1, Patch: 0}
 		}
 	} else {
 		nextVer = latestVer.Bump(bump)
 	}
 
 	isDev := strings.EqualFold(branch, "dev") || strings.HasPrefix(branch, "refs/heads/dev")
-
 	if isDev {
 		if runNumber == "" {
 			runNumber = "1"
@@ -145,20 +95,19 @@ func ComputeVersion(branch, runNumber, sha string) (Result, error) {
 		if shortSHA != "" {
 			preSuffix = fmt.Sprintf("dev.%s.%s", runNumber, shortSHA)
 		}
-		verStr := fmt.Sprintf("%s-%s", nextVer.String(), preSuffix)
+		nextVer.Prerelease = preSuffix
 		return Result{
-			Version:    verStr,
-			Tag:        "v" + verStr,
+			Version:    nextVer.String(),
+			Tag:        nextVer.Tag(),
 			Prerelease: true,
-		}, nil
+		}
 	}
 
-	verStr := nextVer.String()
 	return Result{
-		Version:    verStr,
-		Tag:        "v" + verStr,
+		Version:    nextVer.String(),
+		Tag:        nextVer.Tag(),
 		Prerelease: false,
-	}, nil
+	}
 }
 
 func main() {

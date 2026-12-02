@@ -2,63 +2,23 @@ package main
 
 import (
 	"testing"
+
+	"gamescale/internal/version"
 )
 
-func TestParseVersion(t *testing.T) {
-	v, err := ParseVersion("v1.2.3")
-	if err != nil || v.Major != 1 || v.Minor != 2 || v.Patch != 3 {
-		t.Fatalf("ParseVersion(v1.2.3) got %v, err=%v", v, err)
+func TestComputeNextVersionMainAndDev(t *testing.T) {
+	mainRes := ComputeNextVersion(true, version.Version{Major: 0, Minor: 1, Patch: 0}, "feat: add auto update", "main", "42", "abcdef123456")
+	if mainRes.Version != "0.2.0" || mainRes.Tag != "v0.2.0" || mainRes.Prerelease {
+		t.Fatalf("unexpected main result: %+v", mainRes)
 	}
 
-	v2, err := ParseVersion("0.10.4")
-	if err != nil || v2.Major != 0 || v2.Minor != 10 || v2.Patch != 4 {
-		t.Fatalf("ParseVersion(0.10.4) got %v, err=%v", v2, err)
+	devRes := ComputeNextVersion(true, version.Version{Major: 0, Minor: 1, Patch: 0}, "feat: add auto update", "dev", "42", "abcdef123456")
+	if devRes.Version != "0.2.0-dev.42.abcdef1" || devRes.Tag != "v0.2.0-dev.42.abcdef1" || !devRes.Prerelease {
+		t.Fatalf("unexpected dev result: %+v", devRes)
 	}
 
-	if _, err := ParseVersion("invalid"); err == nil {
-		t.Fatal("expected error for invalid version")
-	}
-}
-
-func TestBumpVersion(t *testing.T) {
-	v := Version{Major: 1, Minor: 2, Patch: 3}
-
-	patch := v.Bump(BumpPatch)
-	if patch.String() != "1.2.4" {
-		t.Fatalf("patch bump got %s want 1.2.4", patch.String())
-	}
-
-	minor := v.Bump(BumpMinor)
-	if minor.String() != "1.3.0" {
-		t.Fatalf("minor bump got %s want 1.3.0", minor.String())
-	}
-
-	major := v.Bump(BumpMajor)
-	if major.String() != "2.0.0" {
-		t.Fatalf("major bump got %s want 2.0.0", major.String())
-	}
-}
-
-func TestDetectBump(t *testing.T) {
-	cases := []struct {
-		log  string
-		want BumpType
-	}{
-		{"fix: fix connection timeout", BumpPatch},
-		{"chore: update dependencies", BumpPatch},
-		{"docs: add readme", BumpPatch},
-		{"feat: add new protocol support", BumpMinor},
-		{"feat(server): support multiple ports", BumpMinor},
-		{"feat!: breaking protocol change", BumpMajor},
-		{"fix(auth)!: break oauth compatibility", BumpMajor},
-		{"fix: regular fix\n\nBREAKING CHANGE: change api format", BumpMajor},
-		{"fix: regular fix\n\nBREAKING-CHANGE: change api format", BumpMajor},
-	}
-
-	for _, tc := range cases {
-		got := DetectBump(tc.log)
-		if got != tc.want {
-			t.Errorf("DetectBump(%q) = %v; want %v", tc.log, got, tc.want)
-		}
+	initialRes := ComputeNextVersion(false, version.Version{}, "fix: init", "main", "1", "1111111")
+	if initialRes.Version != "0.1.0" || initialRes.Tag != "v0.1.0" || initialRes.Prerelease {
+		t.Fatalf("unexpected initial result: %+v", initialRes)
 	}
 }

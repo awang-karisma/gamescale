@@ -26,7 +26,7 @@ type CommonFlags struct {
 	WGPort     uint16
 	UDPTimeout time.Duration
 	Verbose    bool
-
+	NoUpdate   bool
 	wgPortRaw   uint
 	wgPortBound bool
 }
@@ -53,6 +53,7 @@ func RegisterCommonFlags(fs *flag.FlagSet, defaults CommonFlags) *CommonFlags {
 	fs.UintVar(&cfg.wgPortRaw, "wg-port", cfg.wgPortRaw, "WireGuard UDP listen port (0 for auto)")
 	fs.DurationVar(&cfg.UDPTimeout, "udp-timeout", cfg.UDPTimeout, "Idle UDP session expiration timeout")
 	fs.BoolVar(&cfg.Verbose, "verbose", cfg.Verbose, "Enable verbose tsnet backend logging")
+	fs.BoolVar(&cfg.NoUpdate, "no-update", cfg.NoUpdate, "Disable launch-time auto-update check (env: $GAMESCALE_NO_UPDATE)")
 	return &cfg
 }
 

@@ -20,12 +20,12 @@ ARG VERSION=0.1.0
 FROM builder AS build-control
 COPY --from=build-admin-ui /ui/dist /src/control/adminui/dist
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
-    -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION}" \
+    -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION} -X gamescale/internal/updater.BuildDisabled=true" \
     -o /bin/gamescale-control ./control/cmd/gamescale-control
 
 FROM builder AS build-server
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
-    -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION}" \
+    -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION} -X gamescale/internal/updater.BuildDisabled=true" \
     -o /bin/gamescale-server ./server/cmd/gamescale-server
 
 FROM alpine:3.21 AS control

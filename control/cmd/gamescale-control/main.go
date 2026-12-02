@@ -17,6 +17,8 @@ import (
 	"gamescale/control/auth"
 	"gamescale/control/store"
 	"gamescale/control/tsapi"
+	"gamescale/internal/cli"
+	"gamescale/internal/updater"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -24,7 +26,9 @@ import (
 func main() {
 	fs := flag.NewFlagSet("gamescale-control", flag.ContinueOnError)
 	var configPath string
+	var noUpdate bool
 	fs.StringVar(&configPath, "config", "", "Optional config file path (YAML/JSON/TOML)")
+	fs.BoolVar(&noUpdate, "no-update", false, "Disable launch-time auto-update check (env: $GAMESCALE_NO_UPDATE)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
@@ -37,6 +41,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "control config error: %v\n", err)
 		os.Exit(2)
 	}
+
+	updater.RunOnLaunch("gamescale-control", cli.Version, noUpdate)
 
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {

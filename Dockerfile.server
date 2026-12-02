@@ -10,7 +10,7 @@ RUN go mod download
 COPY . .
 ARG VERSION=0.1.0
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
-    -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION}" \
+    -ldflags="-s -w -X gamescale/internal/cli.Version=${VERSION} -X gamescale/internal/updater.BuildDisabled=true" \
     -o /bin/gamescale-server ./server/cmd/gamescale-server
 
 FROM alpine:3.21

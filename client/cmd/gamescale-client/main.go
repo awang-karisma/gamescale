@@ -13,6 +13,7 @@ import (
 	"gamescale/client"
 	"gamescale/internal/cli"
 	"gamescale/internal/tsnode"
+	"gamescale/internal/updater"
 )
 
 func main() {
@@ -30,6 +31,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(2)
 	}
+
+	updater.RunOnLaunch("gamescale-client", cli.Version, cfg.NoUpdate)
 
 	if cfg.ControlAPI != "" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
